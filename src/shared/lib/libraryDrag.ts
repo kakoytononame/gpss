@@ -6,6 +6,7 @@ export interface LibraryDropPayload {
   label: string;
   icon?: string;
   iconShape?: string;
+  imageUrl?: string;
   kind: 'entity' | 'block';
 }
 

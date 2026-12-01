@@ -1,12 +1,14 @@
 import { mockBackend, studioProject } from '../../../test/fixtures';
 import { resetStore, store } from '../../../test/store';
+import { createNodeFromLibraryItem } from '../ui/SchemeDocument/schemeGeometry';
 
 const PROJECTS = '/api/alina-gpss/studio/projects';
 
 function projectBackend(generation = { Text: '* модель\n GENERATE 5\n', Messages: [], GeneratedLines: 3, Success: true }) {
+  let document: unknown = studioProject();
   return mockBackend((request) => {
     if (request.url === `${PROJECTS}/project-1` && request.method === 'GET') {
-      return { status: 200, body: studioProject() };
+      return { status: 200, body: document };
     }
 
     if (request.url === `${PROJECTS}/generate`) {
@@ -18,11 +20,25 @@ function projectBackend(generation = { Text: '* модель\n GENERATE 5\n', Me
     }
 
     if (request.url === `${PROJECTS}/project-1` && request.method === 'PUT') {
+      document = request.body;
       return { status: 200, body: request.body };
     }
 
     return undefined;
   });
+}
+
+function attachDelayedImage() {
+  const readAsDataURL = FileReader.prototype.readAsDataURL;
+  let finishReading!: () => void;
+  vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementationOnce(function (this: FileReader, file) {
+    finishReading = () => readAsDataURL.call(this, file);
+  });
+  const attached = store().attachImage(new File(['old'], 'old.png', { type: 'image/png' }));
+  return async () => {
+    finishReading();
+    await attached;
+  };
 }
 
 beforeEach(() => resetStore());
@@ -60,6 +76,108 @@ describe('projects', () => {
     expect(put?.url).toBe(`${PROJECTS}/project-1`);
     expect((put?.body as { Models: { Scheme: { Nodes: { X: number }[] } }[] }).Models[0].Scheme.Nodes[0].X).toBe(33);
     expect(store().projectDirty).toBe(false);
+  });
+
+  it('reopens inserted library nodes with their operation and resource identities after renaming', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    const operation = createNodeFromLibraryItem({ id: 'standard-block-facilities-seize', label: 'SEIZE', kind: 'block' }, { x: 200, y: 200 });
+    const resource = createNodeFromLibraryItem({ id: 'standard-entity-очередь', label: 'Очередь', kind: 'entity' }, { x: 400, y: 200 });
+    store().setSchemeNodes((nodes) => [...nodes, { ...operation, label: 'Занять кассу' }, { ...resource, label: 'Ожидание' }]);
+    await store().saveProject();
+    store().closeProject();
+    await store().openProject('project-1');
+
+    expect(store().schemeNodes.find((node) => node.id === operation.id)).toMatchObject({
+      label: 'Занять кассу',
+      libraryItemId: 'standard-block-facilities-seize',
+      iconShape: 'seize',
+    });
+    expect(store().schemeNodes.find((node) => node.id === resource.id)).toMatchObject({
+      label: 'Ожидание',
+      libraryItemId: 'standard-entity-очередь',
+    });
+  });
+
+  it('reopens a project TEB with its selected shape and attached class image', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    store().setSchemeNodes((nodes) => nodes.map((node) => (node.id === 'teb1' ? { ...node, shape: 'RELEASE' } : node)));
+    store().openProjectTeb('teb1');
+    await store().attachImage(new File(['icon'], 'teb.png', { type: 'image/png' }));
+    expect(store().schemeNodes[0].imageUrl).toBe('data:image/png;base64,aWNvbg==');
+    await store().saveProject();
+    store().closeProject();
+    await store().openProject('project-1');
+
+    expect(store().schemeNodes[0]).toMatchObject({ shape: 'RELEASE', imageUrl: 'data:image/png;base64,aWNvbg==' });
+    store().openProjectTeb('teb1');
+    expect(store().teb).toMatchObject({ imageName: 'teb.png', imageUrl: 'data:image/png;base64,aWNvbg==' });
+
+    await store().removeImage();
+    expect(store().schemeNodes[0].imageUrl).toBeUndefined();
+  });
+
+  it('discards an image read when another project TEB is opened', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    store().openProjectTeb('teb1');
+    const finish = attachDelayedImage();
+    store().openProjectTeb('data');
+    await finish();
+
+    expect(store().editingNodeId).toBe('data');
+    expect(store().teb?.imageUrl).toBeUndefined();
+    expect(store().schemeNodes.every((node) => !node.imageUrl)).toBe(true);
+  });
+
+  it('discards a previous image read after returning to the original TEB', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    store().openProjectTeb('teb1');
+    const finish = attachDelayedImage();
+    store().openProjectTeb('data');
+    store().openProjectTeb('teb1');
+    await finish();
+
+    expect(store().teb?.imageUrl).toBeUndefined();
+    expect(store().schemeNodes[0].imageUrl).toBeUndefined();
+  });
+
+  it('applies the image to the same TEB without discarding changes made while it was read', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    store().openProjectTeb('teb1');
+    const finish = attachDelayedImage();
+    store().updateGeneralField('header', 'Новый заголовок');
+    await finish();
+
+    expect(store().schemeNodes[0]).toMatchObject({ label: 'Новый заголовок', imageUrl: 'data:image/png;base64,b2xk' });
+  });
+
+  it('keeps the newer image when its read finishes before an older one', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    store().openProjectTeb('teb1');
+    const finish = attachDelayedImage();
+    await store().attachImage(new File(['new'], 'new.png', { type: 'image/png' }));
+    await finish();
+
+    expect(store().teb?.imageName).toBe('new.png');
+    expect(store().schemeNodes[0].imageUrl).toBe('data:image/png;base64,bmV3');
+  });
+
+  it('keeps an image removed when an older read finishes', async () => {
+    projectBackend();
+    await store().openProject('project-1');
+    store().openProjectTeb('teb1');
+    await store().attachImage(new File(['icon'], 'teb.png', { type: 'image/png' }));
+    const finish = attachDelayedImage();
+    await store().removeImage();
+    await finish();
+
+    expect(store().teb?.imageName).toBe('');
+    expect(store().schemeNodes[0].imageUrl).toBeUndefined();
   });
 
   it('edits a project TEB in the TEB editor without calling the TEB API', async () => {

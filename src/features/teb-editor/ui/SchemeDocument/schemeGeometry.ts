@@ -156,9 +156,9 @@ export function clampNodePosition(x: number, y: number, width: number, height: n
 /**
  * Shrinks the label font so that the longest word and all wrapped lines fit into the node.
  */
-export function getNodeTextMetrics(node: SchemeNode) {
+export function getNodeTextMetrics(node: SchemeNode, reservedWidth = 0) {
   const baseFontSize = node.fontSize ?? (node.kind === 'data' ? 16 : 17);
-  const availableWidth = Math.max(20, node.width - 24);
+  const availableWidth = Math.max(20, node.width - 24 - reservedWidth);
   const availableHeight = Math.max(16, node.height - 18);
   const longestWordLength = Math.max(...node.label.split(/\s+/).map((word) => word.length), 1);
   const maxByWordWidth = availableWidth / (longestWordLength * 0.56);
@@ -188,16 +188,19 @@ export function buildLinkId(fromId: string, toId: string): string {
 /**
  * Scheme node for a TEB or GPSS entity dropped from the library tree, centred on `point`.
  */
-export function createNodeFromLibraryItem(payload: LibraryDropPayload, point: Point): SchemeNode {
+export function createNodeFromLibraryItem(payload: LibraryDropPayload, point: Point, canvas: CanvasExtent = DEFAULT_CANVAS): SchemeNode {
   const isEntity = payload.kind === 'entity';
   const width = isEntity ? 150 : payload.label.length > 18 ? 190 : 160;
   const height = isEntity ? 58 : 76;
-  const position = clampNodePosition(point.x - width / 2, point.y - height / 2, width, height);
+  const position = clampNodePosition(point.x - width / 2, point.y - height / 2, width, height, canvas);
+  const iconShape = payload.iconShape ?? (payload.id.startsWith('standard-block-') ? getGpssBlockIconShape(payload.label) : undefined);
 
   return {
     id: `library-${slug(payload.label)}-${Date.now()}`,
     label: payload.label,
-    iconShape: isEntity ? undefined : (payload.iconShape ?? getGpssBlockIconShape(payload.label)),
+    iconShape: isEntity || iconShape === 'rect' ? undefined : iconShape,
+    libraryItemId: payload.id,
+    imageUrl: payload.imageUrl,
     nameInModel: payload.label.replace(/[^A-Za-zА-Яа-яЁё0-9_]+/g, '_').replace(/^_|_$/g, ''),
     kind: isEntity ? 'data' : 'teb',
     ...position,
@@ -209,6 +212,5 @@ export function createNodeFromLibraryItem(payload: LibraryDropPayload, point: Po
     textColor: '#1d2d3a',
     fontFamily: 'Arial',
     fontSize: 12,
-    shape: payload.label,
   };
 }

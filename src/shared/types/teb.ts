@@ -111,6 +111,8 @@ export interface SchemeNode {
   label: string;
   kind: SchemeNodeKind;
   iconShape?: string;
+  libraryItemId?: string;
+  imageUrl?: string;
   nameInModel?: string;
   x: number;
   y: number;

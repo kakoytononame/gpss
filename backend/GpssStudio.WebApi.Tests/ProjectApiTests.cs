@@ -37,7 +37,13 @@ public sealed class ProjectApiTests : ApiTestBase
     {
         Nodes = new object[]
         {
-            new { Id = "a", NameInModel = "teb1", Kind = "simple", Header = "Источник", GpssText = " GENERATE 4", Outputs = new[] { new { Id = 2, Mode = "LastBlock" } } },
+            new
+            {
+                Id = "a", NameInModel = "teb1", Kind = "simple", Header = "Источник", GpssText = " GENERATE 4",
+                LibraryItemId = "standard-block-generation-generate", IconShape = "generate", Shape = "SEIZE",
+                ImageUrl = "data:image/png;base64,iVBORw0KGgo=", ImageName = "teb.png",
+                Outputs = new[] { new { Id = 2, Mode = "LastBlock" } },
+            },
             new { Id = "b", NameInModel = "teb2", Kind = "simple", Header = "Касса", GpssText = " SEIZE Cash\n ADVANCE 3\n RELEASE Cash\n TERMINATE 1", Inputs = new[] { new { Id = 1, Mode = "FirstBlock" } } },
         },
         Links = new[] { new { FromNodeId = "a", FromPortId = 2, ToNodeId = "b", ToPortId = 1 } },
@@ -58,7 +64,13 @@ public sealed class ProjectApiTests : ApiTestBase
 
         var loaded = await ReadJsonAsync(await Client.GetAsync($"{ProjectsPath}/{id}"));
         Assert.Equal("Банк 2", loaded.GetProperty("Name").GetString());
-        Assert.Equal(" GENERATE 4", loaded.GetProperty("Models")[0].GetProperty("Scheme").GetProperty("Nodes")[0].GetProperty("GpssText").GetString());
+        var node = loaded.GetProperty("Models")[0].GetProperty("Scheme").GetProperty("Nodes")[0];
+        Assert.Equal(" GENERATE 4", node.GetProperty("GpssText").GetString());
+        Assert.Equal("standard-block-generation-generate", node.GetProperty("LibraryItemId").GetString());
+        Assert.Equal("generate", node.GetProperty("IconShape").GetString());
+        Assert.Equal("SEIZE", node.GetProperty("Shape").GetString());
+        Assert.Equal("data:image/png;base64,iVBORw0KGgo=", node.GetProperty("ImageUrl").GetString());
+        Assert.Equal("teb.png", node.GetProperty("ImageName").GetString());
 
         var list = await ReadJsonAsync(await Client.GetAsync(ProjectsPath));
         Assert.Contains(list.EnumerateArray(), item => item.GetProperty("Id").GetString() == id && item.GetProperty("ModelCount").GetInt32() == 1);

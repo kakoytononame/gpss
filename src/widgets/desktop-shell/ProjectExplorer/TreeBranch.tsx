@@ -1,7 +1,8 @@
 import type { DragEvent, MouseEvent } from 'react';
 import { writeLibraryPayload } from '../../../shared/lib/libraryDrag';
 import { classNames } from '../../../shared/lib/utils';
-import { isGpssEntityItem, isLibraryItem, type TreeNode } from './explorerTrees';
+import { LibraryItemIcon } from '../../../shared/ui/LibraryItemIcon/LibraryItemIcon';
+import { getLibraryDropPayload, type TreeNode } from './explorerTrees';
 
 interface TreeBranchProps {
   node: TreeNode;
@@ -16,8 +17,9 @@ interface TreeBranchProps {
 }
 
 function TreeIcon({ node }: { node: TreeNode }) {
-  if (node.tebIconShape) {
-    return <span className={`tree-row__teb-icon tree-row__teb-icon--${node.tebIconShape}`} aria-hidden="true" />;
+  const item = getLibraryDropPayload(node);
+  if (item) {
+    return <LibraryItemIcon item={item} className="tree-row__item-icon" />;
   }
 
   if (node.iconAsset) {
@@ -31,7 +33,8 @@ export function TreeBranch(props: TreeBranchProps) {
   const { node, level, selectedNodeId, collapsedNodeIds, forceExpanded, onFocus, onOpen, onToggle } = props;
   const hasChildren = Boolean(node.children?.length);
   const isCollapsed = hasChildren && !forceExpanded && collapsedNodeIds.includes(node.id);
-  const isDraggable = isLibraryItem(node.id);
+  const payload = getLibraryDropPayload(node);
+  const isDraggable = payload !== null;
 
   function handleRowClick() {
     onFocus(node.id);
@@ -59,18 +62,9 @@ export function TreeBranch(props: TreeBranchProps) {
   }
 
   function handleDragStart(event: DragEvent<HTMLButtonElement>) {
-    if (!isDraggable) {
-      return;
+    if (payload) {
+      writeLibraryPayload(event.dataTransfer, payload);
     }
-
-    const isEntity = isGpssEntityItem(node.id);
-    writeLibraryPayload(event.dataTransfer, {
-      id: node.id,
-      label: node.label,
-      icon: node.iconAsset,
-      iconShape: node.tebIconShape ?? (isEntity ? undefined : 'rect'),
-      kind: isEntity ? 'entity' : 'block',
-    });
   }
 
   return (

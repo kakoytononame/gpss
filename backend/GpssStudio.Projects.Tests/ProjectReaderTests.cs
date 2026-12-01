@@ -94,6 +94,7 @@ public sealed class ProjectReaderTests
     private static readonly string LibraryClass = $$"""
         <SimpleTebClass z:Id="i1" {{Namespaces}}>
           <Header>Обслуживание на верстаке</Header>
+          <ImageName>bench.png</ImageName><ImageUrl>data:image/png;base64,iVBORw0KGgo=</ImageUrl>
           <Id><ClassGuid>22222222-0000-0000-0000-000000000002</ClassGuid><LibraryId><Guid>33333333-0000-0000-0000-000000000003</Guid><Version>1.0.0.0</Version></LibraryId></Id>
           <GpssModel><Text> ENTER Bench
          ADVANCE 4
@@ -176,6 +177,8 @@ public sealed class ProjectReaderTests
         var server = scheme.Nodes[1];
         Assert.Equal("Обслуживание на верстаке", server.Header);
         Assert.Equal("33333333-0000-0000-0000-000000000003", server.LibraryId);
+        Assert.Equal("bench.png", server.ImageName);
+        Assert.Equal("data:image/png;base64,iVBORw0KGgo=", server.ImageUrl);
         Assert.Contains("ADVANCE 4", server.GpssText);
 
         var data = scheme.Nodes[2];

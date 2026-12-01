@@ -34,6 +34,24 @@ describe('project scheme view', () => {
     expect(pathHeaders(model(), ['teb2'])).toEqual(['Цех']);
   });
 
+  it('recognizes a legacy operation by its original library slug or GPSS statement and preserves custom TEBs', () => {
+    const scheme = model().Scheme!;
+    const node = scheme.Nodes[0];
+    scheme.Nodes = [
+      { ...node, Id: 'library-seize-1700000000000', Header: 'Занять кассу', GpssText: '' },
+      { ...node, Id: 'imported-generate', Header: 'GENERATE', GpssText: '* Источник заявок\n Arrive GENERATE 5' },
+      { ...node, Id: 'custom-class', Header: 'SEIZE', LibraryId: 'user-library', GpssText: ' SEIZE Cash' },
+      { ...node, Id: 'anonymous-custom', Header: 'SEIZE', GpssText: ' GENERATE 4' },
+    ];
+
+    const view = toSchemeView(scheme);
+    expect(view.nodes.map((item) => item.iconShape)).toEqual(['seize', 'generate', undefined, undefined]);
+
+    view.nodes[1].label = 'Поступление заявок';
+    const renamed = applySchemeView(scheme, view.nodes, view.links);
+    expect(toSchemeView(renamed).nodes[1].iconShape).toBe('generate');
+  });
+
   it('applies moves, deletions and new nodes / links back to the project scheme', () => {
     const scheme = model().Scheme!;
     const view = toSchemeView(scheme);

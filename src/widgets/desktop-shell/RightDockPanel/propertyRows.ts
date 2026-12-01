@@ -1,3 +1,5 @@
+import { GPSS_BLOCK_ICON_SHAPES } from '../../../shared/lib/gpssBlockShapes';
+import { BASIC_TEB_SHAPES } from '../../../shared/lib/tebIconPaths';
 import type { SchemeNode, TebDocument } from '../../../shared/types/teb';
 
 export type EditableSchemeField = keyof Pick<
@@ -51,26 +53,7 @@ export type PropertyRow = PropertyGroupRow | PropertyFieldRow;
 export const MOVE_MODE_OPTIONS = ['Прямой переход или копирование', 'Переход к первому доступному блоку', 'Случайный переход к любому из блоков'];
 export const IMAGE_MODE_OPTIONS = ['По умолчанию', 'Масштабировать', 'Заполнить', 'Масштабировать и заполнить'];
 export const FONT_OPTIONS = ['Arial', 'Arial Black', 'Arial Narrow', 'Bahnschrift', 'Calibri', 'Cambria', 'Consolas', 'Segoe UI', 'Times New Roman'];
-export const SHAPE_OPTIONS = [
-  'Прямоугольник',
-  'Круг',
-  'Эллипс',
-  'Треугольник 1',
-  'Треугольник 2',
-  'ТЭБ с данными',
-  'Шестиугольник',
-  'ADVANCE',
-  'ASSEMBLE',
-  'ASSIGN',
-  'BUFFER',
-  'DEPART',
-  'ENTER',
-  'GENERATE',
-  'QUEUE',
-  'SEIZE',
-  'TERMINATE',
-  'TRANSFER',
-];
+export const SHAPE_OPTIONS = [...BASIC_TEB_SHAPES, ...Object.keys(GPSS_BLOCK_ICON_SHAPES)];
 
 const DATA_TEB_CLASS_ID = '9fc53553-54ce-43b0-8894-a5086ebcd2aa';
 const TIME_TEB_CLASS_ID = '5dc45591-49c8-46d3-8c70-f49c5a707d91';

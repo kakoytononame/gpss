@@ -25,6 +25,7 @@ import simpleTebIcon from '../../../shared/assets/icons/gpss-native/simpleteb16.
 import tebsLibraryCollectionIcon from '../../../shared/assets/icons/gpss-native/tebslibrarycollection_16.png';
 import tebsLibraryIcon from '../../../shared/assets/icons/gpss-native/tebslibrary_16.png';
 import { getGpssBlockIconShape } from '../../../shared/lib/gpssBlockShapes';
+import type { LibraryDropPayload } from '../../../shared/lib/libraryDrag';
 import { groupResults, RESULT_KIND_LABELS } from '../../../features/teb-editor/model/simulationResults';
 
 export interface TreeNode {
@@ -91,8 +92,12 @@ const transactionCategories: LibraryCategory[] = [
     label: 'Изменение',
     children: createLibraryItems('standard-block-modification', ['ADOPT', 'ASSIGN', 'COUNT', 'INDEX', 'MARK', 'PRIORITY', 'SELECT']),
   },
-  { id: 'waiting', label: 'Ожидание', children: createLibraryItems('standard-block-waiting', ['ASSEMBLE', 'GATHER']) },
-  { id: 'movement', label: 'Перемещение', children: createLibraryItems('standard-block-movement', ['DISPLACE', 'GATE', 'LOOP', 'TEST', 'TRANSFER']) },
+  { id: 'waiting', label: 'Ожидание', children: createLibraryItems('standard-block-waiting', ['ASSEMBLE', 'GATHER', 'MATCH']) },
+  {
+    id: 'movement',
+    label: 'Перемещение',
+    children: createLibraryItems('standard-block-movement', ['DISPLACE', 'EXECUTE', 'GATE', 'LOOP', 'TEST', 'TRANSFER']),
+  },
   { id: 'removal', label: 'Удаление', children: createLibraryItems('standard-block-removal', ['TERMINATE']) },
 ];
 
@@ -120,6 +125,8 @@ const standardTebCategoryFolders: TreeNode[] = [
   createLibraryFolder('standard-category-groups', 'Группы', createLibraryItems('standard-block-groups', ['ALTER', 'EXAMINE', 'JOIN', 'REMOVE', 'SCAN'])),
   createLibraryFolder('standard-category-tables', 'Таблицы', createLibraryItems('standard-block-tables', ['TABULATE'])),
   createLibraryFolder('standard-category-files', 'Файлы', createLibraryItems('standard-block-files', ['CLOSE', 'OPEN', 'READ', 'SEEK', 'WRITE'])),
+  createLibraryFolder('standard-category-calculations', 'Вычисления', createLibraryItems('standard-block-calculations', ['PLUS'])),
+  createLibraryFolder('standard-category-trace', 'Трассировка', createLibraryItems('standard-block-trace', ['TRACE', 'UNTRACE'])),
   createLibraryFolder(
     'standard-category-external-animation',
     'Внешняя анимация',
@@ -387,7 +394,7 @@ export function buildProjectTree(project: StudioProject, modelIndex: number, has
               id: `project-library-class-${item.Template.ClassId}`,
               label: item.Template.Header,
               icon: 'library',
-              iconAsset: simpleTebIcon,
+              iconAsset: item.Template.ImageUrl || simpleTebIcon,
             })),
           })),
         },
@@ -410,6 +417,39 @@ export function isLibraryItem(nodeId: string): boolean {
 export function isGpssEntityItem(nodeId: string): boolean {
   return nodeId.startsWith('standard-entity-');
 }
+
+export function getLibraryDropPayload(node: TreeNode): LibraryDropPayload | null {
+  if (!isLibraryItem(node.id)) {
+    return null;
+  }
+
+  const isEntity = isGpssEntityItem(node.id);
+  return {
+    id: node.id,
+    label: node.label,
+    icon: node.iconAsset,
+    iconShape: node.tebIconShape ?? (isEntity ? undefined : 'rect'),
+    kind: isEntity ? 'entity' : 'block',
+  };
+}
+
+interface LibraryCatalogEntry {
+  item: LibraryDropPayload;
+  category: string;
+}
+
+function collectLibraryItems(nodes: TreeNode[], path: string[] = []): LibraryCatalogEntry[] {
+  return nodes.flatMap((node) => {
+    const item = getLibraryDropPayload(node);
+    if (item) {
+      return [{ item, category: path.join(' › ') }];
+    }
+
+    return collectLibraryItems(node.children ?? [], [...path, node.label]);
+  });
+}
+
+export const LIBRARY_CATALOG = collectLibraryItems(LIBRARIES_TREE.flatMap((node) => node.children ?? []));
 
 /**
  * Keeps nodes whose label matches the query, together with their ancestors.

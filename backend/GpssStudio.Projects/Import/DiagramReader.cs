@@ -145,6 +145,8 @@ public sealed class DiagramReader
         node.Description ??= tebClass.Text("Description");
         node.ClassId = tebClass.Text("Id", "ClassGuid") ?? node.ClassId;
         node.LibraryId = tebClass.Text("Id", "LibraryId", "Guid");
+        node.ImageName = NullIfEmpty(tebClass.Text("ImageName"));
+        node.ImageUrl = NullIfEmpty(tebClass.Text("ImageUrl"));
         node.NameInModel ??= NullIfEmpty(tebClass.Text("NameInModel", "NameInModel"));
         node.GpssText = tebClass.Text("GpssModel", "Text");
 
@@ -177,6 +179,8 @@ public sealed class DiagramReader
         node.Kind = template.Kind;
         node.Header = template.Header;
         node.Description ??= template.Description;
+        node.ImageName = template.ImageName;
+        node.ImageUrl = template.ImageUrl;
         node.GpssText = template.GpssText;
         node.Entities = template.Entities.Select(entity => entity).ToList();
         node.Inputs = template.Inputs.Select(ClonePort).ToList();

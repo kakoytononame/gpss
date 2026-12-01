@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type WheelEvent } from 'react';
-import { readLibraryPayload } from '../../../../shared/lib/libraryDrag';
+import { readLibraryPayload, type LibraryDropPayload } from '../../../../shared/lib/libraryDrag';
 import { clamp } from '../../../../shared/lib/utils';
 import type { SchemeNode } from '../../../../shared/types/teb';
 import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
 import { pathHeaders, schemeExtent } from '../../model/projectScheme';
 import { SIMULATION_STATE_LABELS } from '../../model/simulationLabels';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
+import { findLibraryPlacement } from './libraryPlacement';
 import {
   buildLinkId,
   clampNodePosition,
@@ -18,11 +19,14 @@ import {
   MIN_SCHEME_ZOOM,
   pointForPort,
   SCHEME_GRID,
+  SCHEME_MARGIN,
   SCHEME_ZOOM_STEP,
   snapToGrid,
+  type Bounds,
   type Point,
   type SchemePort,
 } from './schemeGeometry';
+import { SchemeLibraryPicker } from './SchemeLibraryPicker';
 import { SchemeMinimap } from './SchemeMinimap';
 import { SchemeNodeView } from './SchemeNodeView';
 import '../BaseDocument/BaseDocument.css';
@@ -84,6 +88,9 @@ export function SchemeDocument() {
   const generateModelText = useTebEditorStore((state) => state.generateModelText);
   const saveProject = useTebEditorStore((state) => state.saveProject);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const documentRef = useRef<HTMLElement | null>(null);
+  const addBlockButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const [nodeDrag, setNodeDrag] = useState<NodeDrag | null>(null);
   const [connectionDrag, setConnectionDrag] = useState<ConnectionDrag | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -329,7 +336,9 @@ export function SchemeDocument() {
     }
 
     setNodes((currentNodes) =>
-      currentNodes.map((node) => (node.id === current.id ? { ...node, ...clampNodePosition(node.x + dx, node.y + dy, node.width, node.height, surface) } : node)),
+      currentNodes.map((node) =>
+        node.id === current.id ? { ...node, ...clampNodePosition(node.x + dx, node.y + dy, node.width, node.height, surface) } : node,
+      ),
     );
   }
 
@@ -337,13 +346,51 @@ export function SchemeDocument() {
     event.preventDefault();
     const payload = readLibraryPayload(event.dataTransfer);
 
-    if (!payload) {
+    if (payload) {
+      insertLibraryItem(payload, readCanvasPoint(event.clientX, event.clientY));
+    }
+  }
+
+  function insertLibraryItem(payload: LibraryDropPayload, point: Point, visibleArea?: Bounds) {
+    const node = createNodeFromLibraryItem(payload, point, visibleArea ? surface : undefined);
+    if (visibleArea) {
+      const position = findLibraryPlacement(node, visibleArea, visibleNodes) ?? findLibraryPlacement(node, { x: 0, y: 0, ...surface }, visibleNodes);
+      if (position) {
+        Object.assign(node, position);
+      } else if (project) {
+        node.y = surface.height + SCHEME_MARGIN;
+      } else {
+        setStatusMessage('На схеме нет свободного места для блока. Переместите существующие блоки или перетащите новый из библиотеки в нужное место.', 'warning');
+        return;
+      }
+    }
+
+    setNodes((currentNodes) => [...currentNodes, node], `ТЭБ "${payload.label}" добавлен на структурную схему.`);
+    selectNode(node);
+  }
+
+  function insertFromLibraryPicker(payload: LibraryDropPayload) {
+    const canvas = canvasRef.current;
+    const schemeDocument = documentRef.current;
+    if (!canvas || !schemeDocument) {
       return;
     }
 
-    const node = createNodeFromLibraryItem(payload, readCanvasPoint(event.clientX, event.clientY));
-    setNodes((currentNodes) => [...currentNodes, node], `ТЭБ "${payload.label}" добавлен на структурную схему.`);
-    selectNode(node);
+    const view = canvas.getBoundingClientRect();
+    const clip = schemeDocument.getBoundingClientRect();
+    const start = readCanvasPoint(Math.max(view.left, clip.left), Math.max(view.top, clip.top));
+    const end = readCanvasPoint(Math.min(view.left + canvas.clientWidth, clip.right), Math.min(view.top + canvas.clientHeight, clip.bottom));
+    const width = Math.max(0, end.x - start.x);
+    const height = Math.max(0, end.y - start.y);
+    insertLibraryItem(payload, { x: start.x + width / 2, y: start.y + height / 2 }, { ...start, width, height });
+    window.requestAnimationFrame(() => {
+      canvas.querySelector('.scheme-node.is-selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  function closeLibraryPicker() {
+    setLibraryPickerOpen(false);
+    addBlockButtonRef.current?.focus({ preventScroll: true });
   }
 
   function deleteSelection() {
@@ -419,7 +466,7 @@ export function SchemeDocument() {
   }, [setSelection]);
 
   return (
-    <section className="placeholder-document">
+    <section className="placeholder-document" ref={documentRef}>
       <div className="placeholder-document__header">
         {project ? (
           <nav className="scheme-breadcrumb" aria-label="Уровень схемы">
@@ -437,6 +484,9 @@ export function SchemeDocument() {
           <h2>Структурная схема</h2>
         )}
         <div className="placeholder-document__actions">
+          <button className="icon-button" type="button" ref={addBlockButtonRef} aria-haspopup="dialog" onClick={() => setLibraryPickerOpen(true)}>
+            Добавить блок
+          </button>
           {project ? (
             <>
               <IconButton
@@ -484,7 +534,11 @@ export function SchemeDocument() {
         >
           <div
             className={`scheme-surface${showGrid ? ' scheme-surface--grid' : ''}`}
-            style={{ width: `${surface.width * zoom}px`, height: `${surface.height * zoom}px`, backgroundSize: `${SCHEME_GRID * 2 * zoom}px ${SCHEME_GRID * 2 * zoom}px` }}
+            style={{
+              width: `${surface.width * zoom}px`,
+              height: `${surface.height * zoom}px`,
+              backgroundSize: `${SCHEME_GRID * 2 * zoom}px ${SCHEME_GRID * 2 * zoom}px`,
+            }}
           >
             <svg
               className="scheme-links"
@@ -590,7 +644,13 @@ export function SchemeDocument() {
           <button type="button" className={showGrid ? 'is-active' : ''} aria-pressed={showGrid} title="Сетка" onClick={() => setShowGrid((value) => !value)}>
             Сетка
           </button>
-          <button type="button" className={snap ? 'is-active' : ''} aria-pressed={snap} title="Привязка к сетке при перемещении" onClick={() => setSnap((value) => !value)}>
+          <button
+            type="button"
+            className={snap ? 'is-active' : ''}
+            aria-pressed={snap}
+            title="Привязка к сетке при перемещении"
+            onClick={() => setSnap((value) => !value)}
+          >
             Привязка
           </button>
         </div>
@@ -598,6 +658,7 @@ export function SchemeDocument() {
         <SchemeMinimap nodes={visibleNodes} links={links} surface={surface} viewport={viewport} onNavigate={scrollToPoint} />
         <div className="scheme-hint">Перетаскивание фона — прокрутка · Ctrl + колесо — масштаб · стрелки — сдвиг ТЭБа · Delete — удалить</div>
       </div>
+      {libraryPickerOpen ? <SchemeLibraryPicker onSelect={insertFromLibraryPicker} onClose={closeLibraryPicker} /> : null}
     </section>
   );
 }

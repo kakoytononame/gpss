@@ -114,6 +114,11 @@ public sealed class TebNode
 
     /// <summary>Set when the class comes from a TEB library.</summary>
     public string? LibraryId { get; set; }
+    public string? LibraryItemId { get; set; }
+    public string? IconShape { get; set; }
+    public string? Shape { get; set; }
+    public string? ImageName { get; set; }
+    public string? ImageUrl { get; set; }
     public int InstancesCount { get; set; } = 1;
     public double X { get; set; }
     public double Y { get; set; }

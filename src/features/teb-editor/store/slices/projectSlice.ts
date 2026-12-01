@@ -7,6 +7,7 @@ import {
   applyDocumentToNode,
   applySchemeView,
   findNode,
+  projectNodeIconShape,
   replaceNode,
   replaceSchemeAtPath,
   schemeAtPath,
@@ -314,7 +315,15 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
         project: { ...project, Models: models },
         projectDirty: true,
         schemeNodes: state.schemeNodes.map((view) =>
-          view.id === updated.Id ? { ...view, label: updated.Header, nameInModel: updated.NameInModel ?? undefined } : view,
+          view.id === updated.Id
+            ? {
+                ...view,
+                label: updated.Header,
+                nameInModel: updated.NameInModel ?? undefined,
+                imageUrl: updated.ImageUrl || undefined,
+                iconShape: projectNodeIconShape(updated),
+              }
+            : view,
         ),
         syncStatus: 'saved',
         syncMessage: message,

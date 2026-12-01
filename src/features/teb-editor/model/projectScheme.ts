@@ -1,3 +1,4 @@
+import { getGpssBlockIconShape } from '../../../shared/lib/gpssBlockShapes';
 import { createId } from '../../../shared/lib/utils';
 import type {
   TransferMode,
@@ -10,6 +11,7 @@ import type {
   TebScheme,
 } from '../../../shared/types/project';
 import type { GpssEntity, SchemeLink, SchemeNode, SchemeNodeKind, TebDocument, TebPort } from '../../../shared/types/teb';
+import { tokenizeLine } from './gpssSyntax';
 
 /** Transaction transfer modes of TEB outputs with their GPSS Studio names. */
 export const TRANSFER_MODE_LABELS: Record<TransferMode, string> = {
@@ -70,6 +72,22 @@ function viewKind(kind: TebKind): SchemeNodeKind {
   return kind === 'data' ? 'data' : 'teb';
 }
 
+export function projectNodeIconShape(node: StudioTebNode): string | undefined {
+  if (node.IconShape || node.LibraryItemId || node.LibraryId || node.Kind !== 'simple') {
+    return node.IconShape || undefined;
+  }
+
+  // Earlier versions stored the label from the library in the generated instance id.
+  const oldLibraryBlock = /^library-([a-z]+)-\d{13}$/i.exec(node.Id)?.[1];
+  const lines = node.GpssText?.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^[*;]/.test(line));
+  const operation = lines?.length === 1 ? tokenizeLine(lines[0]).find((token) => token.kind === 'block')?.text : undefined;
+  const blockName = oldLibraryBlock ?? (operation?.toUpperCase() === node.Header.trim().toUpperCase() ? operation : undefined);
+  const shape = blockName ? getGpssBlockIconShape(blockName) : 'rect';
+  return shape === 'rect' ? undefined : shape;
+}
+
 /** Nodes and links of one scheme level for the structural scheme document. */
 const BOUNDARY_SIZE = { width: 96, height: 34 };
 const BOUNDARY_GAP = 56;
@@ -108,6 +126,10 @@ export function toSchemeView(scheme: TebScheme): { nodes: SchemeNode[]; links: S
         id: node.Id,
         label: node.Header || node.NameInModel || 'ТЭБ',
         kind: viewKind(node.Kind),
+        iconShape: projectNodeIconShape(node),
+        libraryItemId: node.LibraryItemId ?? undefined,
+        imageUrl: node.ImageUrl || undefined,
+        shape: node.Shape ?? undefined,
         nameInModel: node.NameInModel ?? undefined,
         x: node.X,
         y: node.Y,
@@ -159,6 +181,10 @@ export function createProjectNode(view: SchemeNode, scheme: TebScheme): StudioTe
     NameInModel: nextNameInModel(scheme),
     Description: view.description ?? null,
     ClassId: createId(),
+    LibraryItemId: view.libraryItemId,
+    IconShape: view.iconShape,
+    Shape: view.shape,
+    ImageUrl: view.imageUrl,
     InstancesCount: 1,
     X: view.x,
     Y: view.y,
@@ -197,7 +223,16 @@ export function applySchemeView(scheme: TebScheme, nodes: SchemeNode[], links: S
       continue;
     }
 
-    result.Nodes.push({ ...node, X: view.x, Y: view.y, Width: view.width, Height: view.height, Header: view.label });
+    result.Nodes.push({
+      ...node,
+      X: view.x,
+      Y: view.y,
+      Width: view.width,
+      Height: view.height,
+      Header: view.label,
+      ...(node.Header !== view.label && view.iconShape && !node.IconShape ? { IconShape: view.iconShape } : {}),
+      ...(view.shape !== (node.Shape ?? undefined) ? { Shape: view.shape ?? null } : {}),
+    });
   }
 
   for (const view of views.values()) {
@@ -356,7 +391,8 @@ export function tebNodeToDocument(node: StudioTebNode): TebDocument {
     nameInModel: node.NameInModel ?? '',
     header: node.Header,
     description: node.Description ?? '',
-    imageName: '',
+    imageName: node.ImageName ?? '',
+    imageUrl: node.ImageUrl || undefined,
     gpssModel: { text: node.GpssText ?? '' },
     gpssEntities: node.Entities.map((entity, index): GpssEntity => ({
       id: `${node.Id}-entity-${index}`,
@@ -391,12 +427,16 @@ export function applyDocumentToNode(node: StudioTebNode, document: TebDocument):
   const previousEntities = new Map(node.Entities.map((entity) => [entity.Name.toLowerCase(), entity]));
   let nextPort = nextPortId(node);
   const newPortId = () => nextPort++;
+  const iconShape = node.Header !== document.header ? projectNodeIconShape(node) : undefined;
 
   return {
     ...node,
     Header: document.header,
+    ...(iconShape && !node.IconShape ? { IconShape: iconShape } : {}),
     NameInModel: document.nameInModel || null,
     Description: document.description || null,
+    ImageName: document.imageName || null,
+    ImageUrl: document.imageUrl || null,
     GpssText: node.Kind === 'composite' ? node.GpssText : document.gpssModel.text,
     Entities: document.gpssEntities.map((entity) => {
       const previous = previousEntities.get(entity.nameInModel.toLowerCase());

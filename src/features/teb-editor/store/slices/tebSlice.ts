@@ -41,7 +41,28 @@ export const initialTebState: TebEditorDataState = {
   historyIndex: -1,
 };
 
-export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataState & TebEditorDataActions> = (set, get) => {
+function isSameImageEditor(start: TebEditorStore, current: TebEditorStore): boolean {
+  if (current.loading || current.source !== start.source || current.activeDocument !== start.activeDocument || current.teb?.id !== start.teb?.id) {
+    return false;
+  }
+
+  if (start.source === 'project') {
+    return current.project?.Id === start.project?.Id && current.projectModelIndex === start.projectModelIndex && current.editingNodeId === start.editingNodeId;
+  }
+
+  return (
+    current.apiBaseUrl === start.apiBaseUrl &&
+    current.libraryId === start.libraryId &&
+    current.classId === start.classId &&
+    current.mode === start.mode &&
+    current.instanceClassId === start.instanceClassId &&
+    current.instanceId === start.instanceId
+  );
+}
+
+export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataState & TebEditorDataActions> = (set, get, store) => {
+  let imageRevision = 0;
+
   /**
    * Commits a change: TEBs of the open project are written into the project document (saved with the
    * project), other TEBs are sent to the TEB API.
@@ -192,7 +213,22 @@ export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataS
     },
 
     async attachImage(file) {
-      const imageUrl = await readFileAsDataUrl(file);
+      const editor = get();
+      if (!editor.teb || editor.loading) {
+        return;
+      }
+
+      const revision = ++imageRevision;
+      const unsubscribe = store.subscribe((state) => {
+        if (revision === imageRevision && !isSameImageEditor(editor, state)) {
+          imageRevision++;
+        }
+      });
+      const imageUrl = await readFileAsDataUrl(file).finally(unsubscribe);
+      if (revision !== imageRevision) {
+        return;
+      }
+
       const imageName = file.name;
 
       updateTeb(
@@ -204,10 +240,12 @@ export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataS
         `Изображение "${imageName}" загружено.`,
       );
 
-      await commit(() => getApi(get()).updateClassProperty('image', { imageName, imageUrl }), 'Изображение отправлено на сервер.');
+      await commit(() => getApi(editor).updateClassProperty('image', { imageName, imageUrl }), 'Изображение отправлено на сервер.');
     },
 
     async removeImage() {
+      const editor = get();
+      imageRevision++;
       updateTeb(
         set,
         (teb) => {
@@ -217,7 +255,7 @@ export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataS
         'Изображение удалено.',
       );
 
-      await commit(() => getApi(get()).updateClassProperty('image', { imageName: '', imageUrl: '' }), 'Изображение удалено на сервере.');
+      await commit(() => getApi(editor).updateClassProperty('image', { imageName: '', imageUrl: '' }), 'Изображение удалено на сервере.');
     },
 
     async addParameter() {

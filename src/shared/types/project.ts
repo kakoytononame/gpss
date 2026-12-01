@@ -168,6 +168,11 @@ export interface StudioTebNode {
   Description?: string | null;
   ClassId: string;
   LibraryId?: string | null;
+  LibraryItemId?: string | null;
+  IconShape?: string | null;
+  Shape?: string | null;
+  ImageName?: string | null;
+  ImageUrl?: string | null;
   InstancesCount: number;
   X: number;
   Y: number;

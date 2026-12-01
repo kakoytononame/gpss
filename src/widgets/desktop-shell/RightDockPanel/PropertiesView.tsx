@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTebEditorStore } from '../../../features/teb-editor/store/useTebEditorStore';
+import { LibraryItemIcon } from '../../../shared/ui/LibraryItemIcon/LibraryItemIcon';
 import propertiesIcon from '../../../shared/assets/icons/gpss-native/properties_32.png';
 import tebsPropertiesIcon from '../../../shared/assets/icons/gpss-native/tebsproperties_32.png';
 import { LinkPropertiesView } from './LinkPropertiesView';
@@ -13,33 +14,38 @@ interface ShapeGalleryDialogProps {
 }
 
 function ShapeGalleryDialog({ selectedShape, onSelect, onClose }: ShapeGalleryDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
   return (
-    <div className="property-modal-backdrop">
-      <div className="property-shape-dialog" role="dialog" aria-modal="true" aria-label="Галерея форм тэба">
-        <div className="property-shape-dialog__title">
-          <span>Галерея форм тэба</span>
-          <button type="button" aria-label="Закрыть" onClick={onClose}>
-            ×
-          </button>
-        </div>
-        <div className="property-shape-dialog__body">
-          {SHAPE_OPTIONS.map((shape) => (
-            <button className={selectedShape === shape ? 'is-selected' : ''} key={shape} type="button" onClick={() => onSelect(shape)}>
-              <span className="property-shape-preview" aria-hidden="true" />
-              <span>{shape}</span>
-            </button>
-          ))}
-        </div>
-        <div className="property-shape-dialog__actions">
-          <button type="button" onClick={onClose}>
-            OK
-          </button>
-          <button type="button" onClick={onClose}>
-            Отмена
-          </button>
-        </div>
+    <dialog ref={dialogRef} className="property-shape-dialog" aria-label="Галерея форм тэба" onCancel={onClose} onKeyDown={(event) => event.stopPropagation()}>
+      <div className="property-shape-dialog__title">
+        <span>Галерея форм тэба</span>
+        <button type="button" aria-label="Закрыть" onClick={onClose}>
+          ×
+        </button>
       </div>
-    </div>
+      <div className="property-shape-dialog__body">
+        {SHAPE_OPTIONS.map((shape) => (
+          <button className={selectedShape === shape ? 'is-selected' : ''} key={shape} type="button" onClick={() => onSelect(shape)}>
+            <LibraryItemIcon item={{ iconShape: shape }} className="property-shape-preview" />
+            <span>{shape}</span>
+          </button>
+        ))}
+      </div>
+      <div className="property-shape-dialog__actions">
+        <button type="button" onClick={() => onSelect('')}>
+          По умолчанию
+        </button>
+        <button type="button" onClick={onClose}>
+          Отмена
+        </button>
+      </div>
+    </dialog>
   );
 }
 
