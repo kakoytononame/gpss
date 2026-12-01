@@ -55,6 +55,11 @@ export function schemeAtPath(model: StudioModel | undefined, path: string[]): Te
   return scheme;
 }
 
+export function libraryInstanceInScheme(scheme: TebScheme | null, nodeId: string): StudioTebNode | undefined {
+  const node = scheme?.Nodes.find((item) => item.Id === nodeId);
+  return node?.LibraryId && (node.Kind === 'simple' || node.Kind === 'composite') ? node : undefined;
+}
+
 /** Headers of the composite TEBs along the path (for the breadcrumb). */
 export function pathHeaders(model: StudioModel | undefined, path: string[]): string[] {
   const headers: string[] = [];

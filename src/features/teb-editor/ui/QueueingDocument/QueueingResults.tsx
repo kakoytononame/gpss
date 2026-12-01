@@ -61,15 +61,35 @@ interface QueueingResultsProps {
   run: QueueingRunResult | null;
   stale: boolean;
   timeUnit: string;
+  runTimeUnit: string | null;
 }
 
 /** Theory per node and class; after a simulation the replications are shown next to it. */
-export function QueueingResults({ analysis, run, stale, timeUnit }: QueueingResultsProps) {
-  if (!analysis && !run) {
+export function QueueingResults({ analysis, run, stale, timeUnit, runTimeUnit }: QueueingResultsProps) {
+  if (run && stale) {
+    return (
+      <>
+        <section aria-label="Теория текущей системы">
+          <h4>Теория текущей системы</h4>
+          <QueueingResultDetails analysis={analysis} run={null} timeUnit={timeUnit} />
+        </section>
+        <section aria-label="Устаревший результат моделирования">
+          <h4>Устаревший результат моделирования</h4>
+          <p className="experiment-message">Описание изменено. Запустите моделирование для текущей системы.</p>
+          <QueueingResultDetails analysis={run.Analysis} run={run} timeUnit={runTimeUnit ?? ''} />
+        </section>
+      </>
+    );
+  }
+
+  return <QueueingResultDetails analysis={run?.Analysis ?? analysis} run={run} timeUnit={timeUnit} />;
+}
+
+function QueueingResultDetails({ analysis: source, run, timeUnit }: Pick<QueueingResultsProps, 'analysis' | 'run' | 'timeUnit'>) {
+  if (!source) {
     return <p className="queueing-muted">Результаты появятся после проверки описания.</p>;
   }
 
-  const source = run?.Analysis ?? analysis!;
   return (
     <div className="queueing-results">
       <p className="queueing-network">
@@ -80,7 +100,6 @@ export function QueueingResults({ analysis, run, stale, timeUnit }: QueueingResu
           {message}
         </p>
       ))}
-      {run && stale ? <p className="experiment-message">Описание изменено после моделирования: запустите моделирование снова.</p> : null}
       {run ? (
         <p className="queueing-muted">
           {run.Replications} независимых прогонов, {run.ElapsedSeconds.toFixed(1)} с. ✓ — теоретическое значение внутри доверительного интервала.

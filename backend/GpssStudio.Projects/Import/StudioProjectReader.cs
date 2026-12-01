@@ -70,17 +70,12 @@ public static class StudioProjectReader
             project.ImportNotes.Add("Файл Project.gsproj не найден: проект собран из найденных моделей.");
         }
 
-        var libraryClasses = new Dictionary<string, TebNode>(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, content) in files.Where(file => file.Key.EndsWith(".tlib", StringComparison.OrdinalIgnoreCase)).OrderBy(file => file.Key))
         {
             try
             {
                 var library = ReadLibrary(content, project.ImportNotes);
                 project.Libraries.Add(library);
-                foreach (var libraryClass in library.Classes)
-                {
-                    libraryClasses[libraryClass.Template.ClassId] = libraryClass.Template;
-                }
             }
             catch (Exception exception) when (exception is InvalidDataException or FormatException or System.Xml.XmlException)
             {
@@ -88,7 +83,7 @@ public static class StudioProjectReader
             }
         }
 
-        var reader = new DiagramReader(libraryClasses, project.ImportNotes);
+        var reader = new DiagramReader(project.Libraries, project.ImportNotes);
         var modelFolders = files.Keys
             .Where(path => path.StartsWith(root + "SimModels/", StringComparison.OrdinalIgnoreCase))
             .Select(path => path[(root.Length + "SimModels/".Length)..])
@@ -223,7 +218,7 @@ public static class StudioProjectReader
             library.Version = id.Elements().FirstOrDefault(element => element.Name.LocalName == "Version")?.Value ?? library.Version;
         }
 
-        var reader = new DiagramReader(new Dictionary<string, TebNode>(), notes);
+        var reader = new DiagramReader([], notes);
         foreach (var entry in zip.Entries.Where(entry => entry.FullName.StartsWith("RootCategory/", StringComparison.Ordinal) && entry.Length > 0))
         {
             using var stream = entry.Open();
@@ -231,6 +226,13 @@ public static class StudioProjectReader
             var category = DecodeEntryName(entry.FullName)["RootCategory/".Length..];
             category = category.Contains('/') ? category[..category.LastIndexOf('/')] : string.Empty;
             library.Classes.Add(new LibraryClass { Category = category, Template = template });
+        }
+
+        if (string.IsNullOrEmpty(library.Id))
+        {
+            var ids = library.Classes.Select(entry => entry.Template.LibraryId).Where(id => !string.IsNullOrEmpty(id))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+            if (ids.Length == 1) library.Id = ids[0]!;
         }
 
         return library;

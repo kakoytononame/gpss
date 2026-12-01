@@ -3,18 +3,19 @@ import { createProjectApi } from '../../../../shared/api/projectApi';
 import type { GenerationMessage, StudioProject } from '../../../../shared/types/project';
 import type { IssueItem, IssueType } from '../../../../shared/types/teb';
 import { withDocument } from '../../model/documents';
+import { instantiateLibraryTemplate } from '../../model/tebLibraries';
+import { normalizeProjectLibraries } from '../../../../shared/lib/libraryIdentity';
 import {
   applyDocumentToNode,
   applySchemeView,
-  findNode,
+  libraryInstanceInScheme,
   projectNodeIconShape,
-  replaceNode,
   replaceSchemeAtPath,
   schemeAtPath,
   tebNodeToDocument,
   toSchemeView,
 } from '../../model/projectScheme';
-import { createHistory, safeTabForDocument, syncFailureMessage } from '../helpers';
+import { createHistory, historyAwareState, safeTabForDocument, syncFailureMessage } from '../helpers';
 import { initialResultState } from './resultSlice';
 import type { ProjectSliceActions, ProjectSliceState, TebEditorStore } from '../types';
 
@@ -35,7 +36,7 @@ export const initialProjectState: ProjectSliceState = {
   projectDirty: false,
   projectBusy: false,
   generation: null,
-  editingNodeId: null,
+  editingNode: null,
   projectFormIndex: 0,
 };
 
@@ -81,15 +82,17 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
 
   /** `keepLayout` leaves the open documents as they are (workspace restore). */
   const openLoadedProject = (project: StudioProject, message: string, keepLayout = false) => {
+    project = normalizeProjectLibraries(project);
     const modelIndex = currentModelIndex(project);
     const model = project.Models[modelIndex];
     const preferred = model?.Scheme ? 'scheme' : 'model-text';
     set((state) => ({
       project,
       projectDirty: false,
+      linkInsertionHistory: [],
       projectBusy: false,
       generation: null,
-      editingNodeId: null,
+      editingNode: null,
       projectFormIndex: 0,
       simulationMonitoring: null,
       simulationStartCount: 1,
@@ -109,6 +112,38 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
 
   return {
     ...initialProjectState,
+
+    setProjectLibraries(libraries) {
+      const { project } = get();
+      if (project) set({ project: { ...project, Libraries: libraries }, projectDirty: true });
+    },
+
+    insertProjectLibraryBlock(libraryId, classId, position) {
+      get().flushSchemeToProject();
+      const { project, projectModelIndex, schemePath } = get();
+      const model = project?.Models[projectModelIndex];
+      const scheme = schemeAtPath(model, schemePath);
+      const library = project?.Libraries.find((item) => item.Id === libraryId);
+      const entry = library?.Classes.find((item) => item.Template.ClassId === classId);
+      if (!project || !model || !scheme || !library || !entry) {
+        set({ syncStatus: 'warning', syncMessage: 'Тип блока отсутствует в библиотеках открытого проекта.' });
+        return;
+      }
+      const instance = instantiateLibraryTemplate(library, entry, scheme, position);
+      const updated = { ...scheme, Nodes: [...scheme.Nodes, instance] };
+      const view = toSchemeView(updated);
+      const models = project.Models.map((item, index) => (index === projectModelIndex ? replaceSchemeAtPath(item, schemePath, updated) : item));
+      set({
+        project: { ...project, Models: models },
+        projectDirty: true,
+        schemeNodes: view.nodes,
+        schemeLinks: view.links,
+        schemeSelection: { type: 'node', id: instance.Id },
+        syncStatus: 'saved',
+        syncMessage: `Добавлен экземпляр «${instance.Header}» из библиотеки «${library.Name}».`,
+      });
+      return view.nodes.find((node) => node.id === instance.Id);
+    },
 
     async loadProjects() {
       set({ projectsLoading: true });
@@ -165,19 +200,28 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
     },
 
     async saveProject() {
+      if (get().projectBusy) return;
       get().flushSchemeToProject();
-      const project = get().project;
+      const { project, schemeNodes, schemeLinks, projectModelIndex } = get();
       if (!project) {
         return;
       }
 
       set({ projectBusy: true, syncStatus: 'syncing', syncMessage: 'Сохранение проекта...' });
       try {
-        await api().save({ ...project, Models: project.Models.map((model, index) => ({ ...model, IsCurrent: index === get().projectModelIndex })) });
-        set({ projectBusy: false, projectDirty: false, syncStatus: 'saved', syncMessage: `Проект «${project.Name}» сохранён.` });
+        await api().save({ ...project, Models: project.Models.map((model, index) => ({ ...model, IsCurrent: index === projectModelIndex })) });
+        const current = get();
+        if (current.project?.Id !== project.Id) return;
+        const changed = current.project !== project || current.schemeNodes !== schemeNodes || current.schemeLinks !== schemeLinks;
+        set({
+          projectBusy: false,
+          projectDirty: changed,
+          syncStatus: 'saved',
+          syncMessage: changed ? 'Версия проекта сохранена. Есть более новые изменения.' : `Проект «${project.Name}» сохранён.`,
+        });
         await get().loadProjects();
       } catch (error) {
-        fail(error, 'Проект не сохранён');
+        if (get().project?.Id === project.Id) fail(error, 'Проект не сохранён');
       }
     },
 
@@ -275,21 +319,24 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
       set({ project: { ...project, Models: models }, projectDirty: true });
     },
 
-    openProjectTeb(nodeId) {
+    openProjectTeb(nodeId, location) {
       get().flushSchemeToProject();
-      const { project, projectModelIndex } = get();
-      const node = findNode(project?.Models[projectModelIndex]?.Scheme, nodeId);
+      const { project, projectModelIndex, schemePath } = get();
+      const address = { modelIndex: projectModelIndex, schemePath, ...location, nodeId };
+      const scheme = schemeAtPath(project?.Models[address.modelIndex], address.schemePath);
+      const node = scheme?.Nodes.find((item) => item.Id === nodeId);
       if (!node) {
         return;
       }
 
       const teb = tebNodeToDocument(node);
+      if (node.LibraryId) teb.mode = 'instance';
       set((state) => ({
         teb,
         source: 'project',
-        mode: 'class',
+        mode: teb.mode,
         loadError: '',
-        editingNodeId: nodeId,
+        editingNode: address,
         activeTab: safeTabForDocument(state.activeTab, teb.type),
         openDocuments: withDocument(state.openDocuments, 'editor'),
         activeDocument: 'editor',
@@ -300,34 +347,84 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
     },
 
     applyTebToProject(message) {
-      const { project, projectModelIndex, editingNodeId, teb } = get();
-      const model = project?.Models[projectModelIndex];
-      const node = editingNodeId ? findNode(model?.Scheme, editingNodeId) : null;
-      if (!project || !model?.Scheme || !node || !teb) {
+      const { project, projectModelIndex, schemePath, editingNode, teb } = get();
+      if (!project || !editingNode || !teb) {
+        return;
+      }
+
+      const model = project.Models[editingNode.modelIndex];
+      const scheme = schemeAtPath(model, editingNode.schemePath);
+      const node = scheme?.Nodes.find((item) => item.Id === editingNode.nodeId);
+      if (!model || !scheme || !node) {
         return;
       }
 
       const updated = applyDocumentToNode(node, teb);
+      const updatedScheme = { ...scheme, Nodes: scheme.Nodes.map((item) => (item === node ? updated : item)) };
       const models = project.Models.map((item, index) =>
-        index === projectModelIndex && item.Scheme ? { ...item, Scheme: replaceNode(item.Scheme, updated) } : item,
+        index === editingNode.modelIndex ? replaceSchemeAtPath(item, editingNode.schemePath, updatedScheme) : item,
       );
+      const editingVisibleLevel =
+        projectModelIndex === editingNode.modelIndex &&
+        schemePath.length === editingNode.schemePath.length &&
+        schemePath.every((id, index) => id === editingNode.schemePath[index]);
       set((state) => ({
         project: { ...project, Models: models },
         projectDirty: true,
-        schemeNodes: state.schemeNodes.map((view) =>
-          view.id === updated.Id
-            ? {
-                ...view,
-                label: updated.Header,
-                nameInModel: updated.NameInModel ?? undefined,
-                imageUrl: updated.ImageUrl || undefined,
-                iconShape: projectNodeIconShape(updated),
-              }
-            : view,
-        ),
+        schemeNodes: editingVisibleLevel
+          ? state.schemeNodes.map((view) =>
+              view.id === updated.Id
+                ? {
+                    ...view,
+                    label: updated.Header,
+                    nameInModel: updated.NameInModel ?? undefined,
+                    imageUrl: updated.ImageUrl || undefined,
+                    iconShape: projectNodeIconShape(updated),
+                  }
+                : view,
+            )
+          : state.schemeNodes,
         syncStatus: 'saved',
         syncMessage: message,
       }));
+    },
+
+    setProjectLibraryParameterValue(nodeId, parameterId, value) {
+      const state = get();
+      const { project, projectModelIndex, schemePath, schemeSelection, source, editingNode, teb } = state;
+      if (!project || schemeSelection?.type !== 'node' || schemeSelection.id !== nodeId) {
+        return;
+      }
+
+      const model = project.Models[projectModelIndex];
+      const scheme = schemeAtPath(model, schemePath);
+      const node = libraryInstanceInScheme(scheme, nodeId);
+      const parameter = node?.Parameters.find((item) => item.Id === parameterId);
+      if (!scheme || !node || !parameter || (parameter.Value ?? parameter.DefaultValue ?? '') === value) {
+        return;
+      }
+
+      const updated = { ...node, Parameters: node.Parameters.map((item) => (item === parameter ? { ...item, Value: value } : item)) };
+      const updatedScheme = { ...scheme, Nodes: scheme.Nodes.map((item) => (item === node ? updated : item)) };
+      const models = project.Models.map((item, index) => (index === projectModelIndex ? replaceSchemeAtPath(item, schemePath, updatedScheme) : item));
+      const isOpenInEditor =
+        source === 'project' &&
+        editingNode?.nodeId === nodeId &&
+        editingNode.modelIndex === projectModelIndex &&
+        editingNode.schemePath.length === schemePath.length &&
+        editingNode.schemePath.every((id, index) => id === schemePath[index]);
+      set({
+        ...(isOpenInEditor && teb
+          ? historyAwareState(state, {
+              ...teb,
+              parameters: teb.parameters.map((item) => (item.id === String(parameterId) ? { ...item, currentValue: value } : item)),
+            })
+          : {}),
+        project: { ...project, Models: models },
+        projectDirty: true,
+        syncStatus: 'saved',
+        syncMessage: 'Значение параметра экземпляра изменено. Сохраните проект, чтобы записать изменения.',
+      });
     },
 
     updateProjectLink(linkId, patch) {
@@ -345,8 +442,9 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
     },
 
     async generateModelText() {
+      if (get().projectBusy) return;
       get().flushSchemeToProject();
-      const { project, projectModelIndex } = get();
+      const { project, projectModelIndex, schemeNodes, schemeLinks } = get();
       const model = project?.Models[projectModelIndex];
       if (!project || !model?.Scheme) {
         set({ syncStatus: 'warning', syncMessage: 'Откройте проект со структурной схемой, чтобы сгенерировать текст модели.' });
@@ -356,14 +454,25 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
       set({ projectBusy: true, syncStatus: 'syncing', syncMessage: 'Генерация текста модели...' });
       try {
         const generation = await api().generate(model.Scheme, model.Name);
+        const current = get();
+        if (current.project?.Id !== project.Id) return;
+        if (
+          current.project?.Models[projectModelIndex] !== model ||
+          current.projectModelIndex !== projectModelIndex ||
+          current.schemeNodes !== schemeNodes ||
+          current.schemeLinks !== schemeLinks
+        ) {
+          set({ projectBusy: false, syncStatus: 'warning', syncMessage: 'Схема изменилась во время генерации. Сгенерируйте текст модели ещё раз.' });
+          return;
+        }
         const issues = generationIssues(generation.Messages, model.Name);
-        const models = project.Models.map((item, index) => (index === projectModelIndex ? { ...item, ModelText: generation.Text } : item));
+        const models = current.project.Models.map((item, index) => (index === projectModelIndex ? { ...item, ModelText: generation.Text } : item));
         const total = generation.Text.split('\n').length;
 
         set((state) => ({
           generation,
           projectBusy: false,
-          project: { ...project, Models: models },
+          project: { ...current.project!, Models: models },
           projectDirty: true,
           modelText: generation.Text,
           simulationSessionId: null,
@@ -378,7 +487,7 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
             : `Генерация завершена с ошибками: ${issues.filter((issue) => issue.type === 'error').length}. См. «Замечания и ошибки».`,
         }));
       } catch (error) {
-        fail(error, 'Текст модели не сгенерирован');
+        if (get().project?.Id === project.Id) fail(error, 'Текст модели не сгенерирован');
       }
     },
   };

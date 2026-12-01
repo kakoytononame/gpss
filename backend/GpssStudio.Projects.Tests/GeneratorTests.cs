@@ -227,6 +227,63 @@ public sealed class GeneratorTests
         Assert.Contains("SAVEVALUE srv_Total+,P$Kind", lines);
     }
 
+    [Fact]
+    public void Generate_InheritsAndOverridesCompositeParametersSeparatelyForEachInstance()
+    {
+        static TebNode Composite(string id, string duration) => new()
+        {
+            Id = id, NameInModel = id, Header = id, Kind = TebKinds.Composite,
+            Parameters = [new TebParameter { NameInModel = "Duration", DefaultValue = "7", Value = duration }],
+            Child = new TebScheme
+            {
+                Nodes =
+                [
+                    new TebNode
+                    {
+                        Id = "capacity", Kind = TebKinds.Data,
+                        Entities = [new DataEntity { Type = DataEntityTypes.Storage, Name = "Capacity", Value = "Duration" }],
+                    },
+                    Teb("main", "Main", " GENERATE duration\n TERMINATE 1"),
+                    new TebNode
+                    {
+                        Id = "section", Kind = TebKinds.Composite,
+                        Parameters =
+                        [
+                            new TebParameter { NameInModel = "ForwardedTime", DefaultValue = "(Duration+1)" },
+                            new TebParameter { NameInModel = "Duration", DefaultValue = "3" },
+                        ],
+                        Child = new TebScheme
+                        {
+                            Nodes =
+                            [
+                                Teb("nested", "Nested", " ADVANCE ForwardedTime\n ADVANCE Duration\n TERMINATE 1"),
+                                new TebNode
+                                {
+                                    Id = "local", Kind = TebKinds.Simple, GpssText = " ADVANCE Duration\n TERMINATE 1",
+                                    Parameters = [new TebParameter { NameInModel = "DURATION", DefaultValue = "5" }],
+                                },
+                            ],
+                        },
+                    },
+                ],
+            },
+        };
+
+        var result = ModelGenerator.Generate(
+            new TebScheme { Nodes = [Composite("first", "11"), Composite("second", "19")] }, "Модель");
+        var lines = Lines(result);
+
+        Assert.True(result.Success, string.Join("\n", result.Messages));
+        Assert.Contains("first_Capacity STORAGE 11", lines);
+        Assert.Contains("second_Capacity STORAGE 19", lines);
+        Assert.Contains("GENERATE 11", lines);
+        Assert.Contains("GENERATE 19", lines);
+        Assert.Contains("ADVANCE (11+1)", lines);
+        Assert.Contains("ADVANCE (19+1)", lines);
+        Assert.Equal(2, lines.Count(line => line == "ADVANCE 3"));
+        Assert.Equal(2, lines.Count(line => line == "ADVANCE 5"));
+    }
+
     [Theory]
     [InlineData("TEST E BV$Var2,1,Out", "TEST E BV$Var2,1,t_Out")]
     [InlineData("ADVANCE (Exponential(1,0,X$Mean))", "ADVANCE (Exponential(1,0,X$Mean))")]

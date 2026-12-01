@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type WheelEvent } from 'react';
 import { readLibraryPayload, type LibraryDropPayload } from '../../../../shared/lib/libraryDrag';
 import { clamp } from '../../../../shared/lib/utils';
+import type { StudioTebNode } from '../../../../shared/types/project';
 import type { SchemeNode } from '../../../../shared/types/teb';
 import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
-import { pathHeaders, schemeExtent } from '../../model/projectScheme';
+import { pathHeaders, schemeAtPath, schemeExtent } from '../../model/projectScheme';
 import { SIMULATION_STATE_LABELS } from '../../model/simulationLabels';
+import { linkUsesFirstAvailable } from '../../model/linkInsertion';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { findLibraryPlacement } from './libraryPlacement';
 import {
   buildLinkId,
+  center,
   clampNodePosition,
   containsPoint,
   createNodeFromLibraryItem,
@@ -27,6 +30,7 @@ import {
   type SchemePort,
 } from './schemeGeometry';
 import { SchemeLibraryPicker } from './SchemeLibraryPicker';
+import { SchemeLibraryTypeDialog } from './SchemeLibraryTypeDialog';
 import { SchemeMinimap } from './SchemeMinimap';
 import { SchemeNodeView } from './SchemeNodeView';
 import '../BaseDocument/BaseDocument.css';
@@ -79,6 +83,7 @@ export function SchemeDocument() {
   const resetScheme = useTebEditorStore((state) => state.resetScheme);
   const openRightPanel = useTebEditorStore((state) => state.openRightPanel);
   const openSchemeNode = useTebEditorStore((state) => state.openSchemeNode);
+  const openProjectTeb = useTebEditorStore((state) => state.openProjectTeb);
   const project = useTebEditorStore((state) => state.project);
   const projectModel = useTebEditorStore((state) => state.project?.Models[state.projectModelIndex]);
   const schemePath = useTebEditorStore((state) => state.schemePath);
@@ -87,10 +92,17 @@ export function SchemeDocument() {
   const leaveToSchemeLevel = useTebEditorStore((state) => state.leaveToSchemeLevel);
   const generateModelText = useTebEditorStore((state) => state.generateModelText);
   const saveProject = useTebEditorStore((state) => state.saveProject);
+  const insertProjectLibraryBlock = useTebEditorStore((state) => state.insertProjectLibraryBlock);
+  const insertBlockIntoLink = useTebEditorStore((state) => state.insertBlockIntoLink);
+  const canUndoInsertion = useTebEditorStore((state) => state.canUndoLinkInsertion());
+  const undoLinkInsertion = useTebEditorStore((state) => state.undoLinkInsertion);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const documentRef = useRef<HTMLElement | null>(null);
   const addBlockButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  const insertBlockButtonRef = useRef<HTMLButtonElement | null>(null);
+  const saveTypeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<'canvas' | { linkId: string } | null>(null);
+  const [libraryTypeNode, setLibraryTypeNode] = useState<StudioTebNode | null>(null);
   const [nodeDrag, setNodeDrag] = useState<NodeDrag | null>(null);
   const [connectionDrag, setConnectionDrag] = useState<ConnectionDrag | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -107,6 +119,22 @@ export function SchemeDocument() {
   const levelHeaders = useMemo(() => pathHeaders(projectModel, schemePath), [projectModel, schemePath]);
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   const selectedNode = selection?.type === 'node' ? (nodeById.get(selection.id) ?? null) : null;
+  const selectedLink = selection?.type === 'link' ? links.find((link) => link.id === selection.id && !link.hidden) : undefined;
+  const insertionLink = pickerTarget && pickerTarget !== 'canvas' && selectedLink?.id === pickerTarget.linkId ? selectedLink : undefined;
+  const insertionScheme = insertionLink ? schemeAtPath(projectModel, schemePath) : null;
+  const modelLink = insertionScheme?.Links.find((link) => link.Id === insertionLink?.id);
+  const firstAvailable = Boolean(projectModel && modelLink && linkUsesFirstAvailable(projectModel, schemePath, modelLink));
+  const linkSettings = modelLink
+    ? [
+        modelLink.Priority && `приоритет ${modelLink.Priority}`,
+        modelLink.Probability && `вероятность ${modelLink.Probability}`,
+        modelLink.OrderIndex && `порядок ${modelLink.OrderIndex}`,
+        modelLink.Description && 'описание',
+        modelLink.GpssText?.trim() && 'GPSS-текст связи',
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : '';
   const connectionTarget = connectionDrag ? findConnectionTarget(connectionDrag) : null;
 
   function findConnectionTarget(drag: ConnectionDrag): SchemeNode | null {
@@ -351,8 +379,26 @@ export function SchemeDocument() {
     }
   }
 
-  function insertLibraryItem(payload: LibraryDropPayload, point: Point, visibleArea?: Bounds) {
-    const node = createNodeFromLibraryItem(payload, point, visibleArea ? surface : undefined);
+  function insertLibraryItem(
+    payload: LibraryDropPayload,
+    point: Point,
+    visibleArea?: Bounds,
+    split?: { linkId: string; duration?: number; operands?: string },
+  ) {
+    const node = createNodeFromLibraryItem(payload, point, surface);
+    const ref = payload.projectClass;
+    if (ref) {
+      const template = project?.Libraries.find((library) => library.Id === ref.libraryId)?.Classes.find(
+        (entry) => entry.Template.ClassId === ref.classId,
+      )?.Template;
+      if (!template) {
+        setStatusMessage('Этот тип блока отсутствует в открытом проекте.', 'warning');
+        return;
+      }
+      node.width = template.Width || node.width;
+      node.height = template.Height || node.height;
+      Object.assign(node, clampNodePosition(point.x - node.width / 2, point.y - node.height / 2, node.width, node.height, surface));
+    }
     if (visibleArea) {
       const position = findLibraryPlacement(node, visibleArea, visibleNodes) ?? findLibraryPlacement(node, { x: 0, y: 0, ...surface }, visibleNodes);
       if (position) {
@@ -360,16 +406,30 @@ export function SchemeDocument() {
       } else if (project) {
         node.y = surface.height + SCHEME_MARGIN;
       } else {
-        setStatusMessage('На схеме нет свободного места для блока. Переместите существующие блоки или перетащите новый из библиотеки в нужное место.', 'warning');
+        setStatusMessage(
+          'На схеме нет свободного места для блока. Переместите существующие блоки или перетащите новый из библиотеки в нужное место.',
+          'warning',
+        );
         return;
       }
     }
 
+    if (split) {
+      insertBlockIntoLink(split.linkId, payload, { x: node.x, y: node.y }, split.duration, split.operands);
+      if (useTebEditorStore.getState().schemeSelection?.type === 'node') openRightPanel('properties');
+      return;
+    }
+
+    if (ref) {
+      const inserted = insertProjectLibraryBlock(ref.libraryId, ref.classId, { x: node.x, y: node.y });
+      if (inserted) selectNode(inserted);
+      return;
+    }
     setNodes((currentNodes) => [...currentNodes, node], `ТЭБ "${payload.label}" добавлен на структурную схему.`);
     selectNode(node);
   }
 
-  function insertFromLibraryPicker(payload: LibraryDropPayload) {
+  function insertFromLibraryPicker(payload: LibraryDropPayload, duration?: number, operands?: string) {
     const canvas = canvasRef.current;
     const schemeDocument = documentRef.current;
     if (!canvas || !schemeDocument) {
@@ -382,15 +442,55 @@ export function SchemeDocument() {
     const end = readCanvasPoint(Math.min(view.left + canvas.clientWidth, clip.right), Math.min(view.top + canvas.clientHeight, clip.bottom));
     const width = Math.max(0, end.x - start.x);
     const height = Math.max(0, end.y - start.y);
-    insertLibraryItem(payload, { x: start.x + width / 2, y: start.y + height / 2 }, { ...start, width, height });
+    if (pickerTarget && pickerTarget !== 'canvas') {
+      const from = insertionLink && nodeById.get(insertionLink.from);
+      const to = insertionLink && nodeById.get(insertionLink.to);
+      if (!from || !to) return;
+      const a = center(from);
+      const b = center(to);
+      insertLibraryItem(payload, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, { x: 0, y: 0, ...surface }, { linkId: pickerTarget.linkId, duration, operands });
+    } else {
+      insertLibraryItem(payload, { x: start.x + width / 2, y: start.y + height / 2 }, { ...start, width, height });
+    }
     window.requestAnimationFrame(() => {
-      canvas.querySelector('.scheme-node.is-selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const selected = canvas.querySelector<HTMLElement>('.scheme-node.is-selected');
+      if (insertionLink) selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   }
 
   function closeLibraryPicker() {
-    setLibraryPickerOpen(false);
-    addBlockButtonRef.current?.focus({ preventScroll: true });
+    setPickerTarget(null);
+    (pickerTarget === 'canvas' ? addBlockButtonRef.current : insertBlockButtonRef.current)?.focus({ preventScroll: true });
+  }
+
+  function openLinkPicker(linkId: string) {
+    const state = useTebEditorStore.getState();
+    if (state.project) state.flushSchemeToProject();
+    const reason = state.getLinkInsertionError(linkId);
+    if (reason) {
+      setStatusMessage(reason, 'warning');
+      return;
+    }
+    setPickerTarget({ linkId });
+  }
+
+  function openLibraryTypeDialog() {
+    const store = useTebEditorStore.getState();
+    store.flushSchemeToProject();
+    const currentProject = useTebEditorStore.getState().project;
+    const scheme = schemeAtPath(currentProject?.Models[store.projectModelIndex], store.schemePath);
+    const node = scheme?.Nodes.find((entry) => entry.Id === selectedNode?.id);
+    if (node) {
+      setLibraryTypeNode(node);
+    } else {
+      setStatusMessage('Выберите ТЭБ на схеме открытого проекта.', 'warning');
+    }
+  }
+
+  function closeLibraryTypeDialog() {
+    setLibraryTypeNode(null);
+    saveTypeButtonRef.current?.focus({ preventScroll: true });
   }
 
   function deleteSelection() {
@@ -440,7 +540,11 @@ export function SchemeDocument() {
 
       const actions = keyActionsRef.current;
       const selected = useTebEditorStore.getState().schemeSelection;
-      if (event.key === 'Delete' && selected) {
+      const state = useTebEditorStore.getState();
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.code === 'KeyZ' && state.canUndoLinkInsertion()) {
+        event.preventDefault();
+        state.undoLinkInsertion();
+      } else if (event.key === 'Delete' && selected) {
         event.preventDefault();
         actions.deleteSelection();
       } else if (event.key in arrows && selected?.type === 'node') {
@@ -466,7 +570,17 @@ export function SchemeDocument() {
   }, [setSelection]);
 
   return (
-    <section className="placeholder-document" ref={documentRef}>
+    <section
+      className="placeholder-document"
+      ref={documentRef}
+      onPointerDownCapture={() => {
+        // A pointer press can change selection before the focused parameter input would lose focus.
+        const focused = document.activeElement;
+        if (focused instanceof HTMLInputElement && focused.hasAttribute('data-instance-parameter-input')) {
+          focused.blur();
+        }
+      }}
+    >
       <div className="placeholder-document__header">
         {project ? (
           <nav className="scheme-breadcrumb" aria-label="Уровень схемы">
@@ -484,11 +598,39 @@ export function SchemeDocument() {
           <h2>Структурная схема</h2>
         )}
         <div className="placeholder-document__actions">
-          <button className="icon-button" type="button" ref={addBlockButtonRef} aria-haspopup="dialog" onClick={() => setLibraryPickerOpen(true)}>
+          <button className="icon-button" type="button" ref={addBlockButtonRef} aria-haspopup="dialog" onClick={() => setPickerTarget('canvas')}>
             Добавить блок
           </button>
+          {selectedLink && (
+            <button className="icon-button" type="button" ref={insertBlockButtonRef} aria-haspopup="dialog" onClick={() => openLinkPicker(selectedLink.id)}>
+              Вставить блок в связь
+            </button>
+          )}
+          {canUndoInsertion && (
+            <button
+              className="icon-button"
+              type="button"
+              title="Отменить вставку блока в связь (Ctrl+Z)"
+              onClick={() => {
+                undoLinkInsertion();
+                window.requestAnimationFrame(() => insertBlockButtonRef.current?.focus({ preventScroll: true }));
+              }}
+            >
+              Отменить вставку
+            </button>
+          )}
           {project ? (
             <>
+              <button
+                className="icon-button"
+                type="button"
+                ref={saveTypeButtonRef}
+                aria-haspopup="dialog"
+                disabled={projectBusy || !selectedNode || selectedNode.isBoundary || selectedNode.hidden}
+                onClick={openLibraryTypeDialog}
+              >
+                Сохранить как тип блока
+              </button>
               <IconButton
                 label="Сгенерировать текст модели"
                 title="Собрать текст GPSS модели по структурной схеме"
@@ -512,6 +654,9 @@ export function SchemeDocument() {
             disabled={!selectedNode}
             onClick={() => selectedNode && openSchemeNode(selectedNode.id)}
           />
+          {project && selectedNode?.isComposite && (
+            <IconButton label="Свойства ТЭБа" title="Открыть свойства составного ТЭБа" onClick={() => openProjectTeb(selectedNode.id)} />
+          )}
           <IconButton label="Старт" title="Запустить моделирование" onClick={() => void startSimulation()} />
           <IconButton label="Стоп" title="Остановить моделирование" onClick={() => void stopSimulation()} />
           <IconButton label="Удалить" title="Удалить выбранный объект" disabled={!selection} onClick={deleteSelection} />
@@ -544,7 +689,7 @@ export function SchemeDocument() {
               className="scheme-links"
               viewBox={`0 0 ${surface.width} ${surface.height}`}
               preserveAspectRatio="none"
-              role="img"
+              role="group"
               aria-label="Связи структурной схемы"
             >
               <defs>
@@ -572,17 +717,31 @@ export function SchemeDocument() {
                 }
 
                 const related = selection?.type === 'node' && (link.from === selection.id || link.to === selection.id);
+                const path = curvedLinkPath(from, to);
+                const selected = selection?.type === 'link' && selection.id === link.id;
                 return (
-                  <path
-                    className={`scheme-link ${selection?.type === 'link' && selection.id === link.id ? 'is-selected' : ''}${related ? ' is-related' : ''}`}
-                    d={curvedLinkPath(from, to)}
+                  <g
+                    className="scheme-link-control"
                     key={link.id}
-                    markerEnd="url(#scheme-arrow)"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Связь: ${from.label} → ${to.label}`}
+                    aria-pressed={selected}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setSelection({ type: 'link', id: link.id });
+                        openLinkPicker(link.id);
+                      }
+                    }}
                     onPointerDown={(event) => {
                       event.stopPropagation();
                       setSelection({ type: 'link', id: link.id });
                     }}
-                  />
+                  >
+                    <path d={path} className="scheme-link-hit" aria-hidden="true" />
+                    <path d={path} className={`scheme-link${selected ? ' is-selected' : ''}${related ? ' is-related' : ''}`} markerEnd="url(#scheme-arrow)" />
+                  </g>
                 );
               })}
               {connectionDrag ? (
@@ -658,7 +817,24 @@ export function SchemeDocument() {
         <SchemeMinimap nodes={visibleNodes} links={links} surface={surface} viewport={viewport} onNavigate={scrollToPoint} />
         <div className="scheme-hint">Перетаскивание фона — прокрутка · Ctrl + колесо — масштаб · стрелки — сдвиг ТЭБа · Delete — удалить</div>
       </div>
-      {libraryPickerOpen ? <SchemeLibraryPicker onSelect={insertFromLibraryPicker} onClose={closeLibraryPicker} /> : null}
+      {(pickerTarget === 'canvas' || insertionLink) && (
+        <SchemeLibraryPicker
+          link={
+            insertionLink
+              ? {
+                  id: insertionLink.id,
+                  from: nodeById.get(insertionLink.from)?.label ?? '',
+                  to: nodeById.get(insertionLink.to)?.label ?? '',
+                  settings: linkSettings ? `Первый участок сохранит ${linkSettings}.` : '',
+                  firstAvailable,
+                }
+              : undefined
+          }
+          onSelect={insertFromLibraryPicker}
+          onClose={closeLibraryPicker}
+        />
+      )}
+      {project && libraryTypeNode ? <SchemeLibraryTypeDialog node={libraryTypeNode} libraries={project.Libraries} onClose={closeLibraryTypeDialog} /> : null}
     </section>
   );
 }

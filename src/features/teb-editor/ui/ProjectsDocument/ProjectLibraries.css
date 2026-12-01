@@ -1,0 +1,44 @@
+.project-libraries {
+  min-width: 0;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.project-libraries p {
+  margin: 4px 0 0;
+}
+
+.project-libraries__list,
+.project-libraries__changes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-libraries__list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.project-libraries__changes li ul {
+  margin: 2px 0 4px;
+  padding-inline-start: 18px;
+}
+
+.project-libraries__preview {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: #f3f8fd;
+}
+
+.project-libraries__error {
+  color: #9b1c1c;
+}

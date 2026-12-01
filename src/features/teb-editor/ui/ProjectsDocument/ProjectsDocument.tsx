@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import '../BaseDocument/BaseDocument.css';
+import { ProjectLibraries } from './ProjectLibraries';
 import './ProjectsDocument.css';
 
 const IMPORT_ACCEPT = '.zip,.gps,.txt';
@@ -130,11 +131,6 @@ export function ProjectsDocument() {
                 ))}
               </tbody>
             </table>
-            {project.Libraries.length > 0 ? (
-              <p className="projects-card__note">
-                Библиотеки ТЭБов: {project.Libraries.map((library) => `${library.Name} (${library.Classes.length})`).join(', ')}
-              </p>
-            ) : null}
             {project.ImportNotes.length > 0 ? (
               <ul className="projects-card__notes" aria-label="Замечания импорта">
                 {project.ImportNotes.map((note, index) => (
@@ -144,6 +140,8 @@ export function ProjectsDocument() {
             ) : null}
           </section>
         ) : null}
+
+        <ProjectLibraries key={project?.Id ?? 'no-project'} project={project} busy={projectBusy} />
 
         <section className="projects-card" aria-label="Проекты на сервере">
           <header className="projects-card__header">

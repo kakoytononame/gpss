@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { vi } from 'vitest';
 import type { QueueingAnalysis, QueueingModel, QueueingRunResult } from '../../../shared/types/queueing';
 import { mockBackend } from '../../../test/fixtures';
 import { resetStore, store } from '../../../test/store';
@@ -52,7 +53,7 @@ const RUN: QueueingRunResult = {
   Classes: [{ ClassId: 'c1', Name: 'Заявки', Quality: 'Exact', Metrics: [] }],
 };
 
-function queueingBackend() {
+function queueingBackend(analysis: QueueingAnalysis = ANALYSIS) {
   return mockBackend((request) => {
     if (request.url === `${BASE}/presets`) {
       return { status: 200, body: [{ Id: 'mm1', Group: 'Классические системы', Title: 'M/M/1 — касса', Description: 'Описание', Model: DEFAULT_QUEUEING_MODEL }] };
@@ -63,7 +64,7 @@ function queueingBackend() {
     }
 
     if (request.url === `${BASE}/analyze`) {
-      return { status: 200, body: ANALYSIS };
+      return { status: 200, body: analysis };
     }
 
     if (request.url === `${BASE}/simulate`) {
@@ -83,6 +84,24 @@ function queueingBackend() {
 
     return undefined;
   });
+}
+
+function deferResponse(path: string) {
+  const fetch = globalThis.fetch;
+  let release!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith(path)) return fetch(input, init);
+    markStarted();
+    return response;
+  });
+  return { started, complete: (body: unknown) => release(new Response(JSON.stringify(body))) };
 }
 
 beforeEach(() => {
@@ -158,6 +177,76 @@ describe('queueing slice and document', () => {
     render(<QueueingDocument />);
     expect(screen.getByText('«Касса» — узкое место.')).toBeInTheDocument();
     expect(screen.getByText('Пояснение модели')).toBeInTheDocument();
+  });
+
+  it('shows a completed run with its original time unit next to the theory for the edited description', async () => {
+    const updatedAnalysis = { ...ANALYSIS, Nodes: [{ ...ANALYSIS.Nodes[0], Kendall: 'M/M/2', Metrics: { ...ANALYSIS.Nodes[0].Metrics, Utilization: 0.4 } }] };
+    queueingBackend(updatedAnalysis);
+    const { complete: completeRun } = deferResponse(`${BASE}/simulate`);
+
+    const simulation = store().simulateQueueing();
+    store().setQueueingModel((model) => ({ ...model, TimeUnit: 'сек', Nodes: [{ ...model.Nodes[0], Servers: 2 }] }));
+    await store().analyzeQueueing();
+    completeRun(RUN);
+    await simulation;
+
+    expect(store().queueingRunStale).toBe(true);
+    expect(store().queueingAnalysis?.Nodes[0].Kendall).toBe('M/M/2');
+    render(<QueueingDocument />);
+    expect(screen.getByRole('img', { name: 'Схема системы массового обслуживания' })).toHaveTextContent('M/M/2 ρ=0,4');
+    const current = within(screen.getByRole('region', { name: 'Теория текущей системы' }));
+    expect(current.getByText('M/M/2')).toBeInTheDocument();
+    expect(current.getByText(/Время — в единицах «сек»/)).toBeInTheDocument();
+    const previous = within(screen.getByRole('region', { name: 'Устаревший результат моделирования' }));
+    expect(previous.getByText('M/M/1')).toBeInTheDocument();
+    expect(previous.getByText(/Время — в единицах «мин»/)).toBeInTheDocument();
+    expect(previous.getByText(/5 независимых прогонов/)).toBeInTheDocument();
+  });
+
+  it.each(['reset', 'preset'])('discards an in-flight simulation after %s', async (action) => {
+    queueingBackend();
+    await store().loadQueueingPresets();
+    const { complete: completeRun } = deferResponse(`${BASE}/simulate`);
+    const simulation = store().simulateQueueing();
+
+    if (action === 'reset') store().resetQueueingModel();
+    else store().applyQueueingPreset('mm1');
+    completeRun(RUN);
+    await simulation;
+
+    expect(store().queueingRun).toBeNull();
+    expect(store().queueingBusy).toBeNull();
+  });
+
+  it('discards theory for an older description when the edited description fails local checks', async () => {
+    queueingBackend();
+    const { complete: completeTheory, started } = deferResponse(`${BASE}/analyze`);
+    const analyzing = store().analyzeQueueing();
+    await started;
+    store().setQueueingModel((model) => ({ ...model, Nodes: [] }));
+    await store().analyzeQueueing();
+    completeTheory(ANALYSIS);
+    await analyzing;
+
+    expect(store().queueingAnalysis).toBeNull();
+    expect(store().queueingErrors).toContain('Добавьте хотя бы один узел обслуживания.');
+  });
+
+  it.each(['edit', 'reset', 'preset'])('discards an in-flight explanation after %s', async (action) => {
+    queueingBackend();
+    await store().loadQueueingPresets();
+    await store().simulateQueueing();
+    const { complete: completeInsights } = deferResponse('/analysis/queueing');
+    const explaining = store().explainQueueingResults();
+
+    if (action === 'edit') store().setQueueingModel((model) => ({ ...model, TimeUnit: 'сек' }));
+    if (action === 'reset') store().resetQueueingModel();
+    if (action === 'preset') store().applyQueueingPreset('mm1');
+    completeInsights({ Findings: [], Explanation: 'Пояснение предыдущего расчёта', Provider: null, ModelName: null, Error: null });
+    await explaining;
+
+    expect(store().queueingInsights).toBeNull();
+    expect(store().queueingBusy).toBeNull();
   });
 
   it('shows validation problems instead of results', async () => {

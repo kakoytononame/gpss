@@ -73,4 +73,28 @@
 .scheme-library-picker__actions {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
+}
+
+.scheme-library-picker__route {
+  margin: 4px 0 0;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.scheme-library-picker__duration {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.scheme-library-picker__duration input {
+  width: 7em;
+}
+
+.scheme-library-picker__operands {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 6px;
 }

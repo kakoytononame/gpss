@@ -1,4 +1,4 @@
-import type { StudioProject } from '../../../shared/types/project';
+import type { StudioProject, TebLibrary } from '../../../shared/types/project';
 import type { SimulationResultSummary } from '../../../shared/types/result';
 import type { ActiveDocument } from '../../../shared/types/teb';
 import csProjectIcon from '../../../shared/assets/icons/gpss-native/csproject_16.png';
@@ -25,6 +25,8 @@ import simpleTebIcon from '../../../shared/assets/icons/gpss-native/simpleteb16.
 import tebsLibraryCollectionIcon from '../../../shared/assets/icons/gpss-native/tebslibrarycollection_16.png';
 import tebsLibraryIcon from '../../../shared/assets/icons/gpss-native/tebslibrary_16.png';
 import { getGpssBlockIconShape } from '../../../shared/lib/gpssBlockShapes';
+import { BASIC_TEB_SHAPES } from '../../../shared/lib/tebIconPaths';
+import { projectNodeIconShape } from '../../../features/teb-editor/model/projectScheme';
 import type { LibraryDropPayload } from '../../../shared/lib/libraryDrag';
 import { groupResults, RESULT_KIND_LABELS } from '../../../features/teb-editor/model/simulationResults';
 
@@ -34,6 +36,7 @@ export interface TreeNode {
   icon?: string;
   iconAsset?: string;
   tebIconShape?: string;
+  libraryItem?: LibraryDropPayload;
   documentId?: ActiveDocument;
   /** Model of the open project selected by this node. */
   modelIndex?: number;
@@ -385,18 +388,7 @@ export function buildProjectTree(project: StudioProject, modelIndex: number, has
           label: 'Библиотеки ТЭБов проекта',
           icon: 'library',
           iconAsset: tebsLibraryCollectionIcon,
-          children: project.Libraries.map((library) => ({
-            id: `project-library-${library.Id}`,
-            label: `${library.Name} (${library.Classes.length})`,
-            icon: 'library',
-            iconAsset: tebsLibraryIcon,
-            children: library.Classes.map((item) => ({
-              id: `project-library-class-${item.Template.ClassId}`,
-              label: item.Template.Header,
-              icon: 'library',
-              iconAsset: item.Template.ImageUrl || simpleTebIcon,
-            })),
-          })),
+          children: projectLibraryFolders(project.Libraries),
         },
       ],
     },
@@ -419,6 +411,7 @@ export function isGpssEntityItem(nodeId: string): boolean {
 }
 
 export function getLibraryDropPayload(node: TreeNode): LibraryDropPayload | null {
+  if (node.libraryItem) return node.libraryItem;
   if (!isLibraryItem(node.id)) {
     return null;
   }
@@ -450,6 +443,59 @@ function collectLibraryItems(nodes: TreeNode[], path: string[] = []): LibraryCat
 }
 
 export const LIBRARY_CATALOG = collectLibraryItems(LIBRARIES_TREE.flatMap((node) => node.children ?? []));
+
+export function projectTemplateIcon(template: TebLibrary['Classes'][number]['Template']): Pick<LibraryDropPayload, 'icon' | 'iconShape' | 'imageUrl'> {
+  if (template.Shape && (BASIC_TEB_SHAPES.includes(template.Shape) || getGpssBlockIconShape(template.Shape) !== 'rect')) {
+    return { iconShape: template.Shape };
+  }
+  if (template.ImageUrl) return { imageUrl: template.ImageUrl };
+  const original = LIBRARY_CATALOG.find(({ item }) => item.id === template.LibraryItemId)?.item;
+  if (original) return { iconShape: original.iconShape && original.iconShape !== 'rect' ? original.iconShape : original.label, icon: original.icon };
+  const defaultIcon = template.Kind === 'composite' ? 'composite' : template.Kind === 'data' ? 'ТЭБ с данными' : 'block';
+  return { iconShape: projectNodeIconShape(template) || defaultIcon };
+}
+
+function projectLibraryFolders(libraries: TebLibrary[]): TreeNode[] {
+  return libraries.map((library) => {
+    const root: TreeNode = { id: `project-library-${encodeURIComponent(library.Id)}`, label: library.Name, iconAsset: tebsLibraryIcon, children: [] };
+    for (const { Category, Template: template } of library.Classes) {
+      let folder = root;
+      for (const part of Category.split(/[\\/]/).filter(Boolean)) {
+        const id = `${folder.id}/${encodeURIComponent(part)}`;
+        let next = folder.children!.find((child) => child.id === id);
+        if (!next) {
+          next = createLibraryFolder(id, part, []);
+          folder.children!.push(next);
+        }
+        folder = next;
+      }
+      const id = `project-library-class/${encodeURIComponent(library.Id)}/${encodeURIComponent(template.ClassId)}`;
+      folder.children!.push({
+        id,
+        label: template.Header,
+        libraryItem: {
+          id,
+          label: template.Header,
+          kind: template.Kind === 'data' ? 'entity' : 'block',
+          ...projectTemplateIcon(template),
+          projectClass: { libraryId: library.Id, classId: template.ClassId },
+        },
+      });
+    }
+    return root;
+  });
+}
+
+export function projectLibraryCatalog(libraries: TebLibrary[]) {
+  return [...collectLibraryItems(projectLibraryFolders(libraries)), ...LIBRARY_CATALOG];
+}
+
+export function buildLibrariesTree(libraries: TebLibrary[]): TreeNode[] {
+  return LIBRARIES_TREE.map((root) => ({
+    ...root,
+    children: root.children?.map((folder) => (folder.id === 'current-project-library' ? { ...folder, children: projectLibraryFolders(libraries) } : folder)),
+  }));
+}
 
 /**
  * Keeps nodes whose label matches the query, together with their ancestors.

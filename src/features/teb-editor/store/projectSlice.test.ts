@@ -4,8 +4,8 @@ import { createNodeFromLibraryItem } from '../ui/SchemeDocument/schemeGeometry';
 
 const PROJECTS = '/api/alina-gpss/studio/projects';
 
-function projectBackend(generation = { Text: '* модель\n GENERATE 5\n', Messages: [], GeneratedLines: 3, Success: true }) {
-  let document: unknown = studioProject();
+function projectBackend(generation = { Text: '* модель\n GENERATE 5\n', Messages: [], GeneratedLines: 3, Success: true }, project = studioProject()) {
+  let document: unknown = project;
   return mockBackend((request) => {
     if (request.url === `${PROJECTS}/project-1` && request.method === 'GET') {
       return { status: 200, body: document };
@@ -126,7 +126,7 @@ describe('projects', () => {
     store().openProjectTeb('data');
     await finish();
 
-    expect(store().editingNodeId).toBe('data');
+    expect(store().editingNode?.nodeId).toBe('data');
     expect(store().teb?.imageUrl).toBeUndefined();
     expect(store().schemeNodes.every((node) => !node.imageUrl)).toBe(true);
   });
@@ -184,7 +184,7 @@ describe('projects', () => {
     const backend = projectBackend();
     await store().openProject('project-1');
     store().openSchemeNode('teb1');
-    expect(store()).toMatchObject({ source: 'project', activeDocument: 'editor', editingNodeId: 'teb1' });
+    expect(store()).toMatchObject({ source: 'project', activeDocument: 'editor', editingNode: { modelIndex: 0, schemePath: [], nodeId: 'teb1' } });
 
     store().updateGeneralField('header', 'Заявки');
     await store().commitGeneralField('header');
@@ -193,6 +193,47 @@ describe('projects', () => {
     expect(store().project?.Models[0].Scheme?.Nodes[0].Header).toBe('Заявки');
     expect(store().schemeNodes[0].label).toBe('Заявки');
     expect(store().projectDirty).toBe(true);
+  });
+
+  it('edits the nested TEB only in the composite whose scheme is open', async () => {
+    const project = studioProject();
+    const root = project.Models[0].Scheme!;
+    const otherComposite = structuredClone(root.Nodes[1]);
+    otherComposite.Id = 'second-composite';
+    otherComposite.Child!.Nodes[0].Header = 'Второй станок';
+    root.Nodes.push(otherComposite);
+    projectBackend(undefined, project);
+    await store().openProject('project-1');
+    store().enterComposite(otherComposite.Id);
+    store().openSchemeNode('teb3');
+
+    expect(store().teb?.header).toBe('Второй станок');
+    store().updateGeneralField('header', 'Второй станок изменён');
+    await store().commitGeneralField('header');
+    const savedNodes = store().project?.Models[0].Scheme?.Nodes;
+    expect(savedNodes?.[1].Child?.Nodes[0].Header).toBe('Станок');
+    expect(savedNodes?.[3].Child?.Nodes[0].Header).toBe('Второй станок изменён');
+  });
+
+  it('keeps the editor tied to its source model when another model is selected', async () => {
+    const project = studioProject();
+    const secondModel = structuredClone(project.Models[0]);
+    secondModel.IsCurrent = false;
+    secondModel.Name = 'Модель 2';
+    secondModel.Scheme!.Nodes[0].Header = 'Поступление во второй модели';
+    project.Models.push(secondModel);
+    projectBackend(undefined, project);
+    await store().openProject('project-1');
+    store().openSchemeNode('teb1');
+    store().selectProjectModel(1);
+    await store().refresh();
+
+    expect(store().teb?.header).toBe('Поступление');
+    store().updateGeneralField('header', 'Поступление изменено');
+    await store().commitGeneralField('header');
+    expect(store().project?.Models[0].Scheme?.Nodes[0].Header).toBe('Поступление изменено');
+    expect(store().project?.Models[1].Scheme?.Nodes[0].Header).toBe('Поступление во второй модели');
+    expect(store().schemeNodes[0].label).toBe('Поступление во второй модели');
   });
 
   it('generates the model text and reports generator messages as issues', async () => {

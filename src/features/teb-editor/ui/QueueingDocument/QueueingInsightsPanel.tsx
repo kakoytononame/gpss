@@ -5,16 +5,17 @@ const SEVERITY_LABELS = { Critical: 'важно', Warning: 'внимание', I
 interface QueueingInsightsPanelProps {
   insights: QueueingInsightsResponse | null;
   busy: boolean;
+  disabled: boolean;
   onAnalyze: () => void;
 }
 
 /** Findings with recommendations and, when the server has a language model, its explanation. */
-export function QueueingInsightsPanel({ insights, busy, onAnalyze }: QueueingInsightsPanelProps) {
+export function QueueingInsightsPanel({ insights, busy, disabled, onAnalyze }: QueueingInsightsPanelProps) {
   return (
     <section className="queueing-result-card queueing-insights" aria-label="Анализ результатов">
       <header>
         <h4>Анализ результатов</h4>
-        <button type="button" disabled={busy} onClick={onAnalyze}>
+        <button type="button" disabled={disabled} onClick={onAnalyze}>
           {busy ? 'Анализ...' : insights ? 'Обновить анализ' : 'Проанализировать'}
         </button>
       </header>

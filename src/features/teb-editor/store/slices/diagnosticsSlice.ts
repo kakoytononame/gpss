@@ -2,7 +2,7 @@ import type { StateCreator } from 'zustand';
 import { deepClone } from '../../../../shared/lib/utils';
 import { appendLogLine, buildInitialModelLog } from '../../model/modelLog';
 import { downloadTextFile } from '../../../../shared/lib/utils';
-import { reportCellKey, reportToCsv, reportToTsv, type ReportTable } from '../../model/report';
+import { reportCellKey, reportToCsv, reportToTsv, selectDemoReportCellEdits, type ReportTable } from '../../model/report';
 import { DEMO_REPORT_SECTIONS } from '../../ui/StandardReportDocument/reportData';
 import { INITIAL_ISSUES, INITIAL_TEB_TESTS } from '../../model/workspaceData';
 import type { DiagnosticsSliceActions, DiagnosticsSliceState, TebEditorStore } from '../types';
@@ -32,6 +32,10 @@ export const createDiagnosticsSlice: StateCreator<TebEditorStore, [], [], Diagno
   ...initialDiagnosticsState(),
 
   setReportCellEdit(sectionId, rowIndex, columnIndex, value) {
+    if (get().simulationReport) {
+      return;
+    }
+
     set((state) => ({
       reportCellEdits: { ...state.reportCellEdits, [reportCellKey(sectionId, rowIndex, columnIndex)]: value },
       syncStatus: 'saved',
@@ -52,16 +56,18 @@ export const createDiagnosticsSlice: StateCreator<TebEditorStore, [], [], Diagno
   },
 
   exportReport() {
-    const { modelName, tables } = reportTables(get());
+    const state = get();
+    const { modelName, tables } = reportTables(state);
     const safeName = modelName.replace(/[\\/:*?"<>|]+/g, '_') || 'report';
-    downloadTextFile(`${safeName} - стандартный отчёт.csv`, reportToCsv(modelName, tables, get().reportCellEdits), 'text/csv;charset=utf-8');
+    downloadTextFile(`${safeName} - стандартный отчёт.csv`, reportToCsv(modelName, tables, selectDemoReportCellEdits(state)), 'text/csv;charset=utf-8');
     set({ syncStatus: 'saved', syncMessage: 'Стандартный отчёт выгружен в CSV для Excel.' });
   },
 
   async copyReport() {
-    const { tables } = reportTables(get());
+    const state = get();
+    const { tables } = reportTables(state);
     try {
-      await navigator.clipboard.writeText(reportToTsv(tables, get().reportCellEdits));
+      await navigator.clipboard.writeText(reportToTsv(tables, selectDemoReportCellEdits(state)));
       set({ syncStatus: 'saved', syncMessage: 'Таблицы отчёта скопированы в буфер обмена.' });
     } catch {
       set({ syncStatus: 'warning', syncMessage: 'Браузер не разрешил доступ к буферу обмена.' });

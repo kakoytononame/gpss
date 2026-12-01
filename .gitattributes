@@ -3,3 +3,6 @@
 
 # Shell scripts run inside Linux containers: keep LF even on Windows checkouts.
 *.sh text eol=lf
+
+# cmd.exe needs CRLF in the Windows launchers, including checkouts on the Linux release runner.
+*.cmd text eol=crlf

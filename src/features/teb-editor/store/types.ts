@@ -22,13 +22,15 @@ import type {
   TebParameter,
   TebTestItem,
 } from '../../../shared/types/teb';
-import type { GenerationResult, ProjectSummary, ReportFragment, StudioProject, StudioTebLink } from '../../../shared/types/project';
+import type { GenerationResult, ProjectSummary, ReportFragment, StudioProject, StudioTebLink, StudioTebNode } from '../../../shared/types/project';
 import type { ExperimentResult } from '../../../shared/types/experiment';
 import type { SimulationResultDetail, SimulationResultSummary } from '../../../shared/types/result';
 import type { SimulationReport, TransactionState } from '../../../shared/types/simulation';
 import type { SimulationMonitoring } from '../../../shared/api/simulationApi';
+import type { LibraryDropPayload } from '../../../shared/lib/libraryDrag';
 import type { ExperimentPlan } from '../model/experimentPlan';
 import type { ReportFragmentDraft } from '../model/finalReport';
+import type { LibraryTypeOptions } from '../model/tebLibraries';
 
 type Updater<T> = T | ((current: T) => T);
 
@@ -167,12 +169,26 @@ export interface SchemeSliceState {
   schemeNodes: SchemeNode[];
   schemeLinks: SchemeLink[];
   schemeSelection: SchemeSelection;
+  linkInsertionHistory: LinkInsertion[];
+}
+
+export interface LinkInsertion {
+  level: string;
+  node: SchemeNode;
+  original: SchemeLink;
+  downstream: SchemeLink;
+  projectInsertion?: { node: StudioTebNode; original: StudioTebLink; upstream: StudioTebLink; downstream: StudioTebLink };
 }
 
 export interface SchemeSliceActions {
   setSchemeNodes: (updater: Updater<SchemeNode[]>, message?: string) => void;
   setSchemeLinks: (updater: Updater<SchemeLink[]>, message?: string) => void;
   setSchemeSelection: (selection: SchemeSelection) => void;
+  getLinkInsertionError: (linkId: string, payload?: LibraryDropPayload) => string | null;
+  canInsertBlockIntoLink: (linkId: string, payload: LibraryDropPayload) => boolean;
+  insertBlockIntoLink: (linkId: string, payload: LibraryDropPayload, position: { x: number; y: number }, duration?: number, operands?: string) => void;
+  canUndoLinkInsertion: () => boolean;
+  undoLinkInsertion: () => void;
   resetScheme: () => void;
 }
 
@@ -211,6 +227,12 @@ export interface TebTestSliceActions {
   focusTebTest: (test: TebTestItem) => void;
 }
 
+export interface ProjectTebAddress {
+  modelIndex: number;
+  schemePath: string[];
+  nodeId: string;
+}
+
 export interface ProjectSliceState {
   projects: ProjectSummary[];
   projectsLoading: boolean;
@@ -224,12 +246,14 @@ export interface ProjectSliceState {
   projectBusy: boolean;
   generation: GenerationResult | null;
   /** Project TEB shown in the TEB editor. */
-  editingNodeId: string | null;
+  editingNode: ProjectTebAddress | null;
   /** Form of the current model shown by the form documents. */
   projectFormIndex: number;
 }
 
 export interface ProjectSliceActions {
+  setProjectLibraries: (libraries: StudioProject['Libraries']) => void;
+  insertProjectLibraryBlock: (libraryId: string, classId: string, position: { x: number; y: number }) => SchemeNode | undefined;
   loadProjects: () => Promise<void>;
   createProject: (name: string, description?: string) => Promise<void>;
   /** Imports a GPSS Studio project archive (.zip) or a model file (.gps / .txt). */
@@ -247,9 +271,10 @@ export interface ProjectSliceActions {
   openSchemeNode: (nodeId: string) => void;
   /** Writes the edits of the structural scheme document into the project document. */
   flushSchemeToProject: () => void;
-  openProjectTeb: (nodeId: string) => void;
+  openProjectTeb: (nodeId: string, location?: Omit<ProjectTebAddress, 'nodeId'>) => void;
   /** Writes the TEB editor document into the project (TEB editor in project mode). */
   applyTebToProject: (message: string) => void;
+  setProjectLibraryParameterValue: (nodeId: string, parameterId: number, value: string) => void;
   generateModelText: () => Promise<void>;
   /** Changes a connection of the current scheme level (ports, priority, probability, model). */
   updateProjectLink: (linkId: string, patch: Partial<Omit<StudioTebLink, 'Id' | 'FromNodeId' | 'ToNodeId'>>) => void;
@@ -259,6 +284,11 @@ export interface ExperimentSliceState {
   experimentPlan: ExperimentPlan;
   experimentResult: ExperimentResult | null;
   experimentBusy: boolean;
+}
+
+export interface LibraryTypeSliceActions {
+  /** Validates and adds a type to the open project's library. Leaves it for the normal project save. */
+  saveSelectedLibraryType: (options: LibraryTypeOptions, expectedNodeId?: string) => Promise<void>;
 }
 
 export interface ExperimentSliceActions {
@@ -355,6 +385,7 @@ export type TebEditorActions = SyncActions &
   SchemeSliceActions &
   DiagnosticsSliceActions &
   ProjectSliceActions &
+  LibraryTypeSliceActions &
   ExperimentSliceActions &
   FormSliceActions &
   ResultSliceActions &

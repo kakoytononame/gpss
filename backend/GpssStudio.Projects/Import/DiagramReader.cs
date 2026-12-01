@@ -10,14 +10,15 @@ namespace GpssStudio.Projects.Import;
 /// </summary>
 public sealed class DiagramReader
 {
-    private readonly IReadOnlyDictionary<string, TebNode> _libraryClasses;
+    private readonly ILookup<string, (string LibraryId, TebNode Template)> _libraryClasses;
     private readonly List<string> _notes;
 
-    /// <param name="libraryClasses">Library class templates by class id, used by instances of library TEBs.</param>
+    /// <param name="libraries">Libraries embedded in the project archive.</param>
     /// <param name="notes">Receives import notes.</param>
-    public DiagramReader(IReadOnlyDictionary<string, TebNode> libraryClasses, List<string> notes)
+    public DiagramReader(IEnumerable<TebLibrary> libraries, List<string> notes)
     {
-        _libraryClasses = libraryClasses;
+        _libraryClasses = libraries.SelectMany(library => library.Classes.Select(entry => (LibraryId: library.Id, entry.Template)))
+            .ToLookup(entry => entry.Template.ClassId, StringComparer.OrdinalIgnoreCase);
         _notes = notes;
     }
 
@@ -111,9 +112,22 @@ public sealed class DiagramReader
             var classId = instance.Text("ClassId", "ClassGuid") ?? string.Empty;
             node.ClassId = classId;
             node.LibraryId = instance.Text("ClassId", "LibraryId", "Guid");
-            if (_libraryClasses.TryGetValue(classId, out var template))
+            var candidates = _libraryClasses[classId];
+            var matches = candidates
+                .Where(entry => string.IsNullOrEmpty(node.LibraryId) || string.Equals(node.LibraryId, entry.LibraryId, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            if (matches.Length == 0)
             {
-                CopyClass(template, node);
+                matches = candidates.Where(entry => string.IsNullOrEmpty(entry.LibraryId)).Take(2).ToArray();
+            }
+            if (matches.Length == 1)
+            {
+                if (!string.IsNullOrEmpty(matches[0].LibraryId)) node.LibraryId = matches[0].LibraryId;
+                CopyClass(matches[0].Template, node);
+            }
+            else if (matches.Length > 1)
+            {
+                _notes.Add($"Класс ТЭБ {classId} неоднозначен: укажите библиотеку экземпляра.");
             }
             else
             {

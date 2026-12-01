@@ -312,6 +312,7 @@ export function QueueingDocument() {
   const presets = useTebEditorStore((state) => state.queueingPresets);
   const analysis = useTebEditorStore((state) => state.queueingAnalysis);
   const run = useTebEditorStore((state) => state.queueingRun);
+  const runTimeUnit = useTebEditorStore((state) => state.queueingRunTimeUnit);
   const stale = useTebEditorStore((state) => state.queueingRunStale);
   const errors = useTebEditorStore((state) => state.queueingErrors);
   const busy = useTebEditorStore((state) => state.queueingBusy);
@@ -416,7 +417,7 @@ export function QueueingDocument() {
               <span className="queueing-muted">щелчок по узлу — к его параметрам</span>
             </header>
             <div className="queueing-diagram-wrap">
-              <NetworkDiagram model={model} analysis={(run?.Analysis ?? analysis)?.Nodes} selected={selected} onSelect={selectNode} />
+              <NetworkDiagram model={model} analysis={analysis?.Nodes} selected={selected} onSelect={selectNode} />
             </div>
           </section>
 
@@ -457,8 +458,8 @@ export function QueueingDocument() {
             </ul>
           ) : (
             <>
-              <QueueingInsightsPanel insights={insights} busy={busy === 'insights'} onAnalyze={() => void explain()} />
-              <QueueingResults analysis={analysis} run={run} stale={stale} timeUnit={model.TimeUnit} />
+              <QueueingInsightsPanel insights={insights} busy={busy === 'insights'} disabled={busy !== null} onAnalyze={() => void explain()} />
+              <QueueingResults analysis={analysis} run={run} stale={stale} timeUnit={model.TimeUnit} runTimeUnit={runTimeUnit} />
             </>
           )}
         </section>

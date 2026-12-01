@@ -14,6 +14,8 @@ export interface QueueingSliceState {
   queueingAnalysis: QueueingAnalysis | null;
   /** Last simulation with the comparison to theory. */
   queueingRun: QueueingRunResult | null;
+  /** Time unit from the description submitted for the last simulation. */
+  queueingRunTimeUnit: string | null;
   /** The run was made for an earlier version of the description. */
   queueingRunStale: boolean;
   queueingErrors: string[];
@@ -58,12 +60,37 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export const createQueueingSlice: StateCreator<TebEditorStore, [], [], QueueingSliceState & QueueingSliceActions> = (set, get) => {
   const api = () => createQueueingApi(get().apiBaseUrl);
   let analysisRequest = 0;
+  let simulationRequest = 0;
+  let insightsRequest = 0;
+  // Edits can make a simulation stale, while replacing the model discards it.
+  let modelRevision = 0;
+
+  function replaceModel(model: QueueingModel, syncMessage?: string) {
+    ++modelRevision;
+    ++analysisRequest;
+    ++simulationRequest;
+    ++insightsRequest;
+    writeModel(model);
+    set((state) => ({
+      queueingModel: model,
+      queueingRun: null,
+      queueingRunTimeUnit: null,
+      queueingRunStale: false,
+      queueingAnalysis: null,
+      queueingErrors: [],
+      queueingInsights: null,
+      queueingBusy: null,
+      ...(syncMessage || state.queueingBusy ? { syncStatus: 'saved' as const, syncMessage: syncMessage ?? 'Модель СМО сброшена.' } : {}),
+    }));
+    void get().analyzeQueueing();
+  }
 
   return {
     queueingModel: readModel(),
     queueingPresets: [],
     queueingAnalysis: null,
     queueingRun: null,
+    queueingRunTimeUnit: null,
     queueingRunStale: false,
     queueingErrors: [],
     queueingBusy: null,
@@ -87,27 +114,34 @@ export const createQueueingSlice: StateCreator<TebEditorStore, [], [], QueueingS
         return;
       }
 
-      const model = structuredClone(preset.Model);
-      writeModel(model);
-      set({ queueingModel: model, queueingRun: null, queueingRunStale: false, queueingAnalysis: null, syncStatus: 'saved', syncMessage: `Загружен пример «${preset.Title}».` });
-      void get().analyzeQueueing();
+      replaceModel(structuredClone(preset.Model), `Загружен пример «${preset.Title}».`);
     },
 
     setQueueingModel(update) {
       const model = update(get().queueingModel);
+      ++modelRevision;
+      ++analysisRequest;
+      ++insightsRequest;
       writeModel(model);
-      set((state) => ({ queueingModel: model, queueingRunStale: state.queueingRun !== null, queueingInsights: null }));
+      set((state) => ({
+        queueingModel: model,
+        queueingRunStale: state.queueingRun !== null,
+        queueingAnalysis: null,
+        queueingErrors: quickChecks(model),
+        queueingInsights: null,
+        ...(state.queueingBusy === 'insights' ? { queueingBusy: null, syncStatus: 'saved' as const, syncMessage: 'Описание СМО изменено.' } : {}),
+      }));
     },
 
     async analyzeQueueing() {
       const model = get().queueingModel;
+      const request = ++analysisRequest;
       const local = quickChecks(model);
       if (local.length > 0) {
         set({ queueingErrors: local, queueingAnalysis: null });
         return;
       }
 
-      const request = ++analysisRequest;
       try {
         const problems = await api().validate(model);
         if (request !== analysisRequest) {
@@ -132,20 +166,43 @@ export const createQueueingSlice: StateCreator<TebEditorStore, [], [], QueueingS
 
     async simulateQueueing() {
       const model = get().queueingModel;
-      set({ queueingBusy: 'simulate', syncStatus: 'syncing', syncMessage: `Моделирование: ${model.Replications} прогонов по ${model.Duration} ед. времени...` });
+      const revision = modelRevision;
+      const request = ++simulationRequest;
+      ++insightsRequest;
+      set({
+        queueingInsights: null,
+        queueingBusy: 'simulate',
+        syncStatus: 'syncing',
+        syncMessage: `Моделирование: ${model.Replications} прогонов по ${model.Duration} ед. времени...`,
+      });
       try {
         const run = await api().simulate(model);
+        if (request !== simulationRequest) {
+          return;
+        }
+
+        const stale = revision !== modelRevision;
+        if (!stale) {
+          ++analysisRequest;
+        }
         set({
           queueingRun: run,
-          queueingRunStale: false,
-          queueingAnalysis: run.Analysis,
-          queueingErrors: [],
+          queueingRunTimeUnit: model.TimeUnit,
+          queueingRunStale: stale,
+          ...(!stale ? { queueingAnalysis: run.Analysis, queueingErrors: [] } : {}),
           queueingBusy: null,
           syncStatus: run.Messages.length > 0 ? 'warning' : 'saved',
           syncMessage: `Моделирование выполнено: ${run.Replications} прогонов за ${run.ElapsedSeconds.toFixed(1)} с.${run.Messages.length > 0 ? ` ${run.Messages.join(' ')}` : ''}`,
         });
       } catch (error) {
-        set({ queueingBusy: null, queueingErrors: [message(error)], syncStatus: 'offline', syncMessage: `Моделирование не выполнено: ${message(error)}` });
+        if (request === simulationRequest) {
+          set({
+            queueingBusy: null,
+            ...(revision === modelRevision ? { queueingErrors: [message(error)] } : {}),
+            syncStatus: 'offline',
+            syncMessage: `Моделирование не выполнено: ${message(error)}`,
+          });
+        }
       }
     },
 
@@ -165,10 +222,19 @@ export const createQueueingSlice: StateCreator<TebEditorStore, [], [], QueueingS
     },
 
     async explainQueueingResults() {
-      const { queueingModel: model, queueingRun: run, queueingRunStale: stale } = get();
+      const { queueingModel: model, queueingRun: run, queueingRunStale: stale, queueingBusy: busy } = get();
+      if (busy === 'simulate') {
+        return;
+      }
+
+      const request = ++insightsRequest;
       set({ queueingBusy: 'insights', syncStatus: 'syncing', syncMessage: 'Анализ результатов...' });
       try {
         const insights = await api().insights(model, stale ? null : run);
+        if (request !== insightsRequest) {
+          return;
+        }
+
         set({
           queueingInsights: insights,
           queueingBusy: null,
@@ -176,14 +242,14 @@ export const createQueueingSlice: StateCreator<TebEditorStore, [], [], QueueingS
           syncMessage: insights.Error ?? (insights.Explanation ? `Анализ выполнен (${insights.Provider}).` : 'Анализ выполнен.'),
         });
       } catch (error) {
-        set({ queueingBusy: null, syncStatus: 'offline', syncMessage: `Анализ не выполнен: ${message(error)}` });
+        if (request === insightsRequest) {
+          set({ queueingBusy: null, syncStatus: 'offline', syncMessage: `Анализ не выполнен: ${message(error)}` });
+        }
       }
     },
 
     resetQueueingModel() {
-      writeModel(DEFAULT_QUEUEING_MODEL);
-      set({ queueingModel: DEFAULT_QUEUEING_MODEL, queueingRun: null, queueingRunStale: false, queueingAnalysis: null, queueingErrors: [] });
-      void get().analyzeQueueing();
+      replaceModel(DEFAULT_QUEUEING_MODEL);
     },
   };
 };

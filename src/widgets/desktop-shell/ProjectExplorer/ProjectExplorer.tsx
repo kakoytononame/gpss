@@ -4,7 +4,7 @@ import arrowDownIcon from '../../../shared/assets/icons/gpss-native/arrowdown_16
 import closeIcon from '../../../shared/assets/icons/gpss-native/closeblack_13.png';
 import pinIcon from '../../../shared/assets/icons/gpss-native/ribbonpin.png';
 import type { ExplorerMode } from '../../../shared/types/teb';
-import { buildProjectTree, filterTree, LIBRARIES_TREE, PROJECT_TREE, type TreeNode } from './explorerTrees';
+import { buildLibrariesTree, buildProjectTree, filterTree, LIBRARIES_TREE, PROJECT_TREE, type TreeNode } from './explorerTrees';
 import { TreeBranch } from './TreeBranch';
 import './ProjectExplorer.css';
 
@@ -52,7 +52,9 @@ export function ProjectExplorer({ autoHide, onToggleAutoHide }: ProjectExplorerP
     () => (project ? buildProjectTree(project, projectModelIndex, hasResults, savedResults) : null),
     [project, projectModelIndex, hasResults, savedResults],
   );
-  const view = explorerMode === 'project' && projectTree ? { ...EXPLORER_VIEWS.project, tree: projectTree } : EXPLORER_VIEWS[explorerMode];
+  const libraries = project?.Libraries;
+  const librariesTree = useMemo(() => (libraries ? buildLibrariesTree(libraries) : LIBRARIES_TREE), [libraries]);
+  const view = { ...EXPLORER_VIEWS[explorerMode], tree: explorerMode === 'libraries' ? librariesTree : (projectTree ?? PROJECT_TREE) };
   const filteredTree = useMemo(() => filterTree(view.tree, projectSearchQuery), [view.tree, projectSearchQuery]);
   const forceExpanded = projectSearchQuery.trim().length > 0;
 

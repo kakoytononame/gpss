@@ -306,6 +306,7 @@ function createRibbonCommands(): RibbonCommands {
       {
         title: 'История изменений',
         className: 'ribbon-group--report-history',
+        demoReportOnly: true,
         commands: [
           { id: 'report-undo', label: 'Отменить', icon: reportUndoIcon, onClick: () => notify('Отмена изменения отчёта выполнена в демо-режиме.') },
           { id: 'report-redo', label: 'Вернуть', icon: reportRedoIcon, onClick: () => notify('Повтор изменения отчёта выполнен в демо-режиме.') },

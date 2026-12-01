@@ -1,7 +1,7 @@
-import { getGpssBlockIconShape } from '../../../../shared/lib/gpssBlockShapes';
 import type { LibraryDropPayload } from '../../../../shared/lib/libraryDrag';
 import { clamp } from '../../../../shared/lib/utils';
 import type { SchemeNode } from '../../../../shared/types/teb';
+import { createLibrarySchemeNode } from '../../model/librarySchemeNode';
 
 export type SchemePort = 'top' | 'right' | 'bottom' | 'left';
 
@@ -174,13 +174,6 @@ export function getNodeTextMetrics(node: SchemeNode, reservedWidth = 0) {
   };
 }
 
-function slug(label: string): string {
-  return label
-    .toLowerCase()
-    .replace(/[^a-zа-яё0-9]+/gi, '-')
-    .replace(/^-|-$/g, '');
-}
-
 export function buildLinkId(fromId: string, toId: string): string {
   return `${fromId}-to-${toId}-${Date.now()}`;
 }
@@ -189,28 +182,7 @@ export function buildLinkId(fromId: string, toId: string): string {
  * Scheme node for a TEB or GPSS entity dropped from the library tree, centred on `point`.
  */
 export function createNodeFromLibraryItem(payload: LibraryDropPayload, point: Point, canvas: CanvasExtent = DEFAULT_CANVAS): SchemeNode {
-  const isEntity = payload.kind === 'entity';
-  const width = isEntity ? 150 : payload.label.length > 18 ? 190 : 160;
-  const height = isEntity ? 58 : 76;
-  const position = clampNodePosition(point.x - width / 2, point.y - height / 2, width, height, canvas);
-  const iconShape = payload.iconShape ?? (payload.id.startsWith('standard-block-') ? getGpssBlockIconShape(payload.label) : undefined);
-
-  return {
-    id: `library-${slug(payload.label)}-${Date.now()}`,
-    label: payload.label,
-    iconShape: isEntity || iconShape === 'rect' ? undefined : iconShape,
-    libraryItemId: payload.id,
-    imageUrl: payload.imageUrl,
-    nameInModel: payload.label.replace(/[^A-Za-zА-Яа-яЁё0-9_]+/g, '_').replace(/^_|_$/g, ''),
-    kind: isEntity ? 'data' : 'teb',
-    ...position,
-    width,
-    height,
-    className: isEntity ? 'GpssEntityTebClass' : 'SimpleTebClass',
-    backgroundColor: isEntity ? '#dddddd' : '#80c7ee',
-    borderColor: isEntity ? '#b4b4b4' : '#3f9fcd',
-    textColor: '#1d2d3a',
-    fontFamily: 'Arial',
-    fontSize: 12,
-  };
+  const node = createLibrarySchemeNode(payload, point);
+  const { width, height } = node;
+  return { ...node, ...clampNodePosition(point.x - width / 2, point.y - height / 2, width, height, canvas) };
 }

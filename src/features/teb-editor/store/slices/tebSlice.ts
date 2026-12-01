@@ -47,7 +47,7 @@ function isSameImageEditor(start: TebEditorStore, current: TebEditorStore): bool
   }
 
   if (start.source === 'project') {
-    return current.project?.Id === start.project?.Id && current.projectModelIndex === start.projectModelIndex && current.editingNodeId === start.editingNodeId;
+    return current.project?.Id === start.project?.Id && current.projectModelIndex === start.projectModelIndex && current.editingNode === start.editingNode;
   }
 
   return (
@@ -121,9 +121,9 @@ export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataS
     },
 
     async refresh() {
-      const { source, editingNodeId } = get();
-      if (source === 'project' && editingNodeId) {
-        get().openProjectTeb(editingNodeId);
+      const { source, editingNode } = get();
+      if (source === 'project' && editingNode) {
+        get().openProjectTeb(editingNode.nodeId, editingNode);
         return;
       }
 
@@ -135,6 +135,11 @@ export const createTebSlice: StateCreator<TebEditorStore, [], [], TebEditorDataS
     },
 
     async setMode(mode) {
+      const { source, teb } = get();
+      if (source === 'project' && teb) {
+        set({ mode, teb: { ...teb, mode }, activeTab: 'general' });
+        return;
+      }
       set({ mode, activeTab: 'general' });
       await get().load();
     },

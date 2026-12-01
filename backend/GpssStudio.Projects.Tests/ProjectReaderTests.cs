@@ -194,6 +194,21 @@ public sealed class ProjectReaderTests
     }
 
     [Fact]
+    public void Diagram_ResolvesSharedClassIdWithinTheReferencedLibrary()
+    {
+        const string classId = "22222222-0000-0000-0000-000000000002";
+        const string libraryId = "33333333-0000-0000-0000-000000000003";
+        TebLibrary Library(string id, string header) => new()
+        {
+            Id = id, Classes = [new LibraryClass { Template = new TebNode { ClassId = classId, Header = header } }],
+        };
+        var reader = new DiagramReader([Library(libraryId, "Из выбранной библиотеки"), Library("other", "Другой тип")], []);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(Diagram));
+        var scheme = reader.ReadDiagram(DataContractDocument.Load(stream));
+        Assert.Equal("Из выбранной библиотеки", scheme.Nodes.Single(node => node.ClassId == classId).Header);
+    }
+
+    [Fact]
     public void ImportedScheme_GeneratesARunnableModel()
     {
         var model = StudioProjectReader.ReadZip(ProjectArchive()).Models[0];

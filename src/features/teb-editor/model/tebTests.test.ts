@@ -26,7 +26,7 @@ describe('TEB tests', () => {
     const broken = model();
     const [arrivals, shop] = broken.Scheme!.Nodes;
     arrivals.GpssText = '  ';
-    arrivals.NameInModel = 'teb3';
+    arrivals.NameInModel = 'teb2';
     arrivals.Parameters = [
       { Id: 1, Type: 'Number', NameInModel: 'interval', Header: 'Интервал', DefaultValue: '', Value: null },
       { Id: 2, Type: 'Number', NameInModel: 'service', Header: 'Обслуживание', DefaultValue: '4', Value: '' },
@@ -36,7 +36,7 @@ describe('TEB tests', () => {
     const tests = projectTebTests(broken, null);
 
     expect(statusOf(tests, 'teb-teb1-content')).toMatchObject({ status: 'failed', message: 'У элементарного ТЭБа нет GPSS-модели.' });
-    expect(statusOf(tests, 'teb-teb1-description')).toMatchObject({ status: 'failed', message: 'Имя в модели «teb3» есть у нескольких ТЭБов.' });
+    expect(statusOf(tests, 'teb-teb1-description')).toMatchObject({ status: 'failed', message: 'Имя в модели «teb2» есть у нескольких ТЭБов.' });
     expect(statusOf(tests, 'teb-teb1-parameters')).toMatchObject({ status: 'failed', message: 'Не заданы имя или значение параметров: Интервал.' });
     expect(statusOf(tests, 'teb-teb3-description')).toMatchObject({ status: 'failed', group: 'teb3' });
   });

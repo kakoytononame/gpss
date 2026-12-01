@@ -1,3 +1,11 @@
+import type { SimulationReport } from '../../../shared/types/simulation';
+
+const NO_REPORT_CELL_EDITS: Record<string, string> = {};
+
+export function selectDemoReportCellEdits(state: { simulationReport: SimulationReport | null; reportCellEdits: Record<string, string> }) {
+  return state.simulationReport ? NO_REPORT_CELL_EDITS : state.reportCellEdits;
+}
+
 /** Key of a user-edited standard report cell in `reportCellEdits`. */
 export function reportCellKey(sectionId: string, rowIndex: number, columnIndex: number): string {
   return `${sectionId}:${rowIndex}:${columnIndex}`;

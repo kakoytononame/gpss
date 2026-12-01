@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { simulationResult } from '../../../test/fixtures';
 import { resetStore, store } from '../../../test/store';
 import { IssuesPanel } from '../../../widgets/desktop-shell/IssuesPanel/IssuesPanel';
+import { Ribbon } from '../../../widgets/desktop-shell/Ribbon/Ribbon';
 import { PropertiesView } from '../../../widgets/desktop-shell/RightDockPanel/PropertiesView';
 import { SimulationChartsDocument } from './SimulationChartsDocument/SimulationChartsDocument';
 import { StandardReportDocument } from './StandardReportDocument/StandardReportDocument';
@@ -89,6 +90,58 @@ describe('StandardReportDocument', () => {
     const table = screen.getByRole('region', { name: 'Устройства' });
     expect(within(table).getByText('KASSA1')).toBeInTheDocument();
     expect(within(table).getByText('0.278')).toBeInTheDocument();
+  });
+
+  it('uses the calculated value even when there is a saved edit for the same cell', async () => {
+    resetStore({ simulationReport: simulationResult().Report, reportCellEdits: { 'facilities:0:1': '0.999' } });
+    render(<StandardReportDocument />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Устройства' }));
+    await userEvent.dblClick(screen.getByRole('cell', { name: '0.278' }));
+
+    expect(screen.getByRole('cell', { name: '0.278' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('keeps demo report cells editable', async () => {
+    render(<StandardReportDocument />);
+    const table = screen.getByRole('region', { name: 'Общая информация' });
+    await userEvent.dblClick(within(table).getAllByRole('cell')[0]);
+    const editor = within(table).getByRole('textbox');
+    await userEvent.clear(editor);
+    await userEvent.type(editor, '123.000{Enter}');
+
+    expect(within(table).getByRole('cell', { name: '123.000' })).toBeInTheDocument();
+  });
+
+  it('shows only report operations in the calculated report ribbon', async () => {
+    resetStore({ activeDocument: 'std-report', simulationReport: simulationResult().Report });
+    render(<Ribbon />);
+    await userEvent.click(screen.getByRole('button', { name: 'Стандартный отчёт' }));
+
+    expect(screen.queryByRole('region', { name: 'История изменений' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Экспортировать в Excel' })).toBeInTheDocument();
+  });
+
+  it('copies and exports calculated tables even when there are saved cell edits', async () => {
+    const user = userEvent.setup();
+    const clipboard = vi.spyOn(navigator.clipboard, 'writeText');
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:report');
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    resetStore({ activeDocument: 'std-report', simulationReport: simulationResult().Report, reportCellEdits: { 'facilities:0:1': '0.999' } });
+    render(<Ribbon />);
+    await user.click(screen.getByRole('button', { name: 'Стандартный отчёт' }));
+
+    await user.click(screen.getByRole('button', { name: 'Копировать ряды' }));
+    await user.click(screen.getByRole('button', { name: 'Экспортировать в Excel' }));
+
+    const copied = clipboard.mock.calls[0][0];
+    const csv = await createObjectURL.mock.calls[0][0].text();
+    expect(copied).toContain('KASSA1\t0.278');
+    expect(copied).not.toContain('0.999');
+    expect(csv).toContain('KASSA1;0.278');
+    expect(csv).not.toContain('0.999');
   });
 });
 

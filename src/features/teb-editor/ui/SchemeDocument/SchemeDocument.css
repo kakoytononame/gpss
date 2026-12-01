@@ -38,7 +38,17 @@
   pointer-events: stroke;
 }
 
-.scheme-link:hover,
+.scheme-link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.scheme-link-control:hover .scheme-link,
+.scheme-link-control:focus-visible .scheme-link,
 .scheme-link.is-selected {
   stroke: #f4a000;
 }

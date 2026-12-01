@@ -295,7 +295,7 @@ public sealed class ModelGenerator
                     var entry = _entryLabels.GetValueOrDefault(target, target.Teb.Prefix + "input");
                     if (!string.IsNullOrWhiteSpace(link.GpssText))
                     {
-                        var fragment = new ConnectionFragment(++_connectionCounter, link, entry, target.Teb);
+                        var fragment = new ConnectionFragment(++_connectionCounter, link, entry, target.Teb, teb.Scope);
                         output.Fragments.Add(fragment);
                         entry = fragment.EntryLabel;
                     }
@@ -344,10 +344,40 @@ public sealed class ModelGenerator
 
     private NameCorrector CreateCorrector(FlatTeb teb)
     {
-        var parameters = teb.Node.Parameters
-            .Where(parameter => parameter.NameInModel.Length > 0 && (parameter.Value ?? parameter.DefaultValue) is not null)
-            .ToDictionary(parameter => parameter.NameInModel, parameter => (parameter.Value ?? parameter.DefaultValue)!, StringComparer.OrdinalIgnoreCase);
+        var parameters = ParameterValues(teb.Scope.Parameters, teb.Node.Parameters);
         return new NameCorrector(teb.Prefix, teb.LocalLabels, teb.OutputLabels, teb.Scope.VisibleDataNames(), parameters);
+    }
+
+    private static IReadOnlyDictionary<string, string> ParameterValues(IReadOnlyDictionary<string, string>? inherited, IReadOnlyList<TebParameter> local)
+    {
+        if (inherited is not null && local.Count == 0)
+        {
+            return inherited;
+        }
+
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        NameCorrector? parent = null;
+        if (inherited is { Count: > 0 })
+        {
+            foreach (var (name, value) in inherited)
+            {
+                values[name] = value;
+            }
+
+            var noNames = new Dictionary<string, string>();
+            parent = new NameCorrector(string.Empty, new HashSet<string>(), noNames, noNames, inherited);
+        }
+
+        foreach (var parameter in local)
+        {
+            if (parameter.NameInModel.Length > 0 && (parameter.Value ?? parameter.DefaultValue) is { } value)
+            {
+                // A nested parameter can forward an expression from the enclosing composite.
+                values[parameter.NameInModel] = parent?.CorrectExpression(value) ?? value;
+            }
+        }
+
+        return values;
     }
 
     // ----------------------------------------------------------------- ordering
@@ -411,7 +441,7 @@ public sealed class ModelGenerator
         foreach (var data in scope.DataTebs)
         {
             lines.Add($"* ТЭБ «{data.Header}»");
-            var corrector = new NameCorrector(scope.Prefix, new HashSet<string>(), new Dictionary<string, string>(), scope.VisibleDataNames(), new Dictionary<string, string>());
+            var corrector = new NameCorrector(scope.Prefix, new HashSet<string>(), new Dictionary<string, string>(), scope.VisibleDataNames(), ParameterValues(scope.Parameters, data.Parameters));
             foreach (var entity in data.Entities)
             {
                 lines.AddRange(DefineEntity(entity, scope.Prefix + entity.Name, corrector, data));
@@ -630,7 +660,7 @@ public sealed class ModelGenerator
         var source = StatementLine.ParseText(fragment.Link.GpssText);
         var labels = source.Where(line => line.Label is not null && line.Operation is not null && !OperandKinds.LabelIsEntity(line.Operation))
             .Select(line => line.Label!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var corrector = new NameCorrector(prefix, labels, new Dictionary<string, string>(), fragment.Target.Scope.VisibleDataNames(), new Dictionary<string, string>());
+        var corrector = new NameCorrector(prefix, labels, new Dictionary<string, string>(), fragment.Target.Scope.VisibleDataNames(), fragment.Scope.Parameters);
         var first = true;
         foreach (var line in source)
         {
@@ -768,6 +798,7 @@ public sealed class ModelGenerator
         public string Header { get; init; } = string.Empty;
         public List<TebNode> DataTebs { get; } = [];
         public Dictionary<string, string> DataNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyDictionary<string, string> Parameters { get; } = ParameterValues(parent?.Parameters, composite?.Parameters ?? []);
 
         /// <summary>Data described on this level and all enclosing levels; inner descriptions win.</summary>
         public Dictionary<string, string> VisibleDataNames()
@@ -833,12 +864,13 @@ public sealed class ModelGenerator
 
     private sealed record OutputTarget(FlatTeb Teb, string Entry, double Probability);
 
-    private sealed class ConnectionFragment(int number, TebLink link, string targetEntry, FlatTeb target)
+    private sealed class ConnectionFragment(int number, TebLink link, string targetEntry, FlatTeb target, Scope scope)
     {
         public int Number { get; } = number;
         public TebLink Link { get; } = link;
         public string TargetEntry { get; } = targetEntry;
         public FlatTeb Target { get; } = target;
+        public Scope Scope { get; } = scope;
         public string EntryLabel => $"connection{Number}_autoGenerated1_firstBlock";
     }
 }

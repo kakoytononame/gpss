@@ -3,9 +3,12 @@ import type { LibraryDropPayload } from '../../lib/libraryDrag';
 import { tebIconPath } from '../../lib/tebIconPaths';
 import { GpssBlockIcon } from '../GpssBlockIcon/GpssBlockIcon';
 
-type IconItem = Pick<LibraryDropPayload, 'icon' | 'iconShape'> & { label?: string };
+type IconItem = Pick<LibraryDropPayload, 'icon' | 'iconShape' | 'imageUrl'> & { label?: string };
 
 export function LibraryItemIcon({ item, className }: { item: IconItem; className?: string }) {
+  if (item.imageUrl) {
+    return <img className={className} src={item.imageUrl} alt="" draggable={false} />;
+  }
   const symbol = item.iconShape && item.iconShape !== 'rect' ? item.iconShape : (item.label ?? '');
   const path = tebIconPath(symbol);
   if (path) {

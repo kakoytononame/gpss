@@ -23,6 +23,7 @@ function contextualTabFor(activeDocument: ActiveDocument | null): RibbonTabId | 
 
 export function Ribbon() {
   const activeDocument = useTebEditorStore((state) => state.activeDocument);
+  const hasSimulationReport = useTebEditorStore((state) => state.simulationReport !== null);
   const setStatusMessage = useTebEditorStore((state) => state.setStatusMessage);
   const [isAppMenuOpen, setIsAppMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<RibbonTabId>('Главная');
@@ -36,6 +37,7 @@ export function Ribbon() {
   }
 
   const visibleTabs = contextualTab ? [...BASE_RIBBON_TABS, contextualTab] : BASE_RIBBON_TABS;
+  const groups = RIBBON_COMMANDS.groupsByTab[activeTab].filter((group) => !group.demoReportOnly || !hasSimulationReport);
   const closeAppMenu = useCallback(() => setIsAppMenuOpen(false), []);
 
   function handleTabClick(tab: RibbonTabId) {
@@ -60,7 +62,9 @@ export function Ribbon() {
       <div className="title-row">
         <QuickAccessToolbar commands={RIBBON_COMMANDS.quickAccess} onMenuOpen={closeAppMenu} />
         <div className="desktop-title">Элина-Компьютер - GPSS Studio (студенческая версия)</div>
-        {contextualTab === REPORT_TAB ? <div className="title-context-label title-context-label--report">Редактор отчётов</div> : null}
+        {contextualTab === REPORT_TAB ? (
+          <div className="title-context-label title-context-label--report">{hasSimulationReport ? 'Просмотр отчётов' : 'Редактор отчётов'}</div>
+        ) : null}
         {contextualTab === JOURNAL_TAB ? <div className="title-context-label title-context-label--journal">Редактор журнала</div> : null}
       </div>
 
@@ -86,7 +90,7 @@ export function Ribbon() {
       </nav>
 
       <div className="ribbon-band">
-        {RIBBON_COMMANDS.groupsByTab[activeTab].map((group) => (
+        {groups.map((group) => (
           <section className={classNames('ribbon-group', group.className)} key={group.title} aria-label={group.title}>
             <div className="ribbon-commands">
               {group.commands.map((command) => (

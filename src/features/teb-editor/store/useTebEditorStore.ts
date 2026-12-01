@@ -4,6 +4,7 @@ import { createExperimentSlice } from './slices/experimentSlice';
 import { createFinalReportSlice } from './slices/finalReportSlice';
 import { createFormSlice } from './slices/formSlice';
 import { createLayoutSlice } from './slices/layoutSlice';
+import { createLibraryTypeSlice } from './slices/libraryTypeSlice';
 import { createPersistenceSlice } from './slices/persistenceSlice';
 import { createProjectSlice } from './slices/projectSlice';
 import { createQueueingSlice } from './slices/queueingSlice';
@@ -29,6 +30,7 @@ export const useTebEditorStore = create<TebEditorStore>()((...args) => ({
   ...createSchemeSlice(...args),
   ...createDiagnosticsSlice(...args),
   ...createProjectSlice(...args),
+  ...createLibraryTypeSlice(...args),
   ...createExperimentSlice(...args),
   ...createQueueingSlice(...args),
   ...createFormSlice(...args),

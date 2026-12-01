@@ -117,6 +117,17 @@ jobs:
           cp scripts/windows/Start-GpssStudio.ps1 "$dir/scripts/windows/"
           cp docker/release/README.txt "$dir/"
           zip -r "$dir.zip" "$dir"
+          python3 - "$dir" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          directory = sys.argv[1]
+          with ZipFile(f"{directory}.zip") as archive:
+              for name in ("START_GPSS_STUDIO.cmd", "STOP_GPSS_STUDIO.cmd"):
+                  data = archive.read(f"{directory}/{name}")
+                  if b"\r\n" not in data or b"\n" in data.replace(b"\r\n", b""):
+                      sys.exit(f"{name} must use CRLF in the Windows release package")
+          PY
           echo "PACKAGE=$dir" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:

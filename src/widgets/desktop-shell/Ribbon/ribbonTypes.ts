@@ -9,6 +9,7 @@ export interface RibbonGroup {
   title: string;
   commands: RibbonCommand[];
   className?: string;
+  demoReportOnly?: boolean;
 }
 
 export interface AppMenuItem {

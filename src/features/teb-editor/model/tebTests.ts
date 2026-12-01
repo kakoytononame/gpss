@@ -30,6 +30,10 @@ function tebName(node: StudioTebNode): string {
   return node.Header.trim() || node.NameInModel || node.Id;
 }
 
+function scopedName(name: string, path: string[]): string {
+  return JSON.stringify([path, name.trim().toLowerCase()]);
+}
+
 /**
  * Tests of the TEBs of a model ("Тесты ТЭБов"): description, GPSS model (or inner scheme, GPSS objects),
  * parameters and the messages of the model generator for each TEB, then generation and translation of the model.
@@ -37,9 +41,9 @@ function tebName(node: StudioTebNode): string {
 export function projectTebTests(model: StudioModel, generation: GenerationResult | null): TebTestItem[] {
   const placed = placedNodes(model.Scheme).filter(({ node }) => node.Kind !== 'transaction');
   const names = new Map<string, number>();
-  placed.forEach(({ node }) => {
-    const name = node.NameInModel?.trim().toLowerCase();
-    if (name) {
+  placed.forEach(({ node, path }) => {
+    if (node.NameInModel?.trim()) {
+      const name = scopedName(node.NameInModel, path);
       names.set(name, (names.get(name) ?? 0) + 1);
     }
   });
@@ -57,7 +61,7 @@ export function projectTebTests(model: StudioModel, generation: GenerationResult
 
     if (!node.NameInModel?.trim()) {
       description.push('Не задано имя в модели.');
-    } else if ((names.get(node.NameInModel.trim().toLowerCase()) ?? 0) > 1) {
+    } else if ((names.get(scopedName(node.NameInModel, place.path)) ?? 0) > 1) {
       description.push(`Имя в модели «${node.NameInModel}» есть у нескольких ТЭБов.`);
     }
 

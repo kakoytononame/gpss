@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { reportCellKey } from '../../model/report';
+import { reportCellKey, selectDemoReportCellEdits } from '../../model/report';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { DEMO_REPORT_SECTIONS, type ReportSection } from './reportData';
 import './StandardReportDocument.css';
@@ -29,7 +29,7 @@ function useReportSections(): { sections: ReportSection[]; isDemo: boolean } {
 
 export function StandardReportDocument() {
   const modelName = useTebEditorStore((state) => state.simulationReport?.ModelName || state.teb?.header || state.teb?.nameInModel || 'Столовая');
-  const editedCells = useTebEditorStore((state) => state.reportCellEdits);
+  const editedCells = useTebEditorStore(selectDemoReportCellEdits);
   const setReportCellEdit = useTebEditorStore((state) => state.setReportCellEdit);
   const { sections, isDemo } = useReportSections();
   const [activeSectionId, setActiveSectionId] = useState('general');
@@ -60,7 +60,7 @@ export function StandardReportDocument() {
   }
 
   function isEditing(rowIndex: number, columnIndex: number): boolean {
-    return editingCell?.sectionId === activeSection.id && editingCell.rowIndex === rowIndex && editingCell.columnIndex === columnIndex;
+    return isDemo && editingCell?.sectionId === activeSection.id && editingCell.rowIndex === rowIndex && editingCell.columnIndex === columnIndex;
   }
 
   return (
@@ -110,7 +110,7 @@ export function StandardReportDocument() {
                     <td
                       className={editing ? 'is-editing' : ''}
                       key={`${column}-${columnIndex}`}
-                      onDoubleClick={() => beginCellEdit(rowIndex, columnIndex, value)}
+                      onDoubleClick={isDemo ? () => beginCellEdit(rowIndex, columnIndex, value) : undefined}
                     >
                       {editing && editingCell ? (
                         <input
