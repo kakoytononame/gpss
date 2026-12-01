@@ -3,6 +3,7 @@ import { DEFAULT_OPEN_DOCUMENTS, documentLabel, nodeForDocument, nodeToDocument,
 import type { SyncActions, SyncState, TebEditorStore, WorkspaceLayoutActions, WorkspaceLayoutState } from '../types';
 
 export const initialLayoutState: WorkspaceLayoutState = {
+  schemeMetricsVisible: false,
   activeDocument: 'editor',
   openDocuments: DEFAULT_OPEN_DOCUMENTS,
   explorerVisible: true,
@@ -20,6 +21,10 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
   ...initialLayoutState,
   syncStatus: 'idle',
   syncMessage: 'Ожидание изменений.',
+
+  setSchemeMetricsVisible(visible) {
+    set({ schemeMetricsVisible: visible });
+  },
 
   setStatusMessage(message, status = 'idle') {
     set({ syncMessage: message, syncStatus: status });

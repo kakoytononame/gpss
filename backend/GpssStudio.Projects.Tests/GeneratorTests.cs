@@ -85,6 +85,91 @@ public sealed class GeneratorTests
         Assert.True(run.Success, run.RuntimeError + string.Join("; ", run.Errors));
         Assert.Equal("completed", run.State);
         Assert.True(session!.Engine.Savevalue("teb5_Gone").Value > 0);
+        var facility = Assert.Single(result.NodeMetrics);
+        var facilities = Assert.Single(run.Report!.Sections, section => section.Id == "facilities");
+        Assert.Contains(facilities.Rows, row => row[0] == facility.Entity);
+    }
+
+    [Fact]
+    public void Generate_ReportsStaticMetricReferencesInEachScheme()
+    {
+        static TebNode Composite(string id, string facility) => new()
+        {
+            Id = id, NameInModel = id, Kind = TebKinds.Composite,
+            Parameters = [new TebParameter { NameInModel = "Device", Value = facility }],
+            Child = new TebScheme
+            {
+                Nodes = [Teb("worker", "Work", "QUEUE Waiting\nSEIZE Device\nDEPART Waiting\nRELEASE Device\nTERMINATE")],
+            },
+        };
+        var result = ModelGenerator.Generate(
+            new TebScheme
+            {
+                Nodes =
+                [
+                    Composite("first", "Crane1"), Composite("second", "Crane2"),
+                    Teb("dynamic", "Dynamic", "PREEMPT P$Device\nQUEUE (P$Line)\nTERMINATE"),
+                ],
+            }, "M");
+
+        Assert.True(result.Success, string.Join("\n", result.Messages));
+        Assert.Contains(result.NodeMetrics, item => item.NodeId == "worker" && item.SchemePath.SequenceEqual(["first"])
+            && item.Kind == "facility" && item.Entity == "Crane1" && item.Source == "Device");
+        Assert.Contains(result.NodeMetrics, item => item.NodeId == "worker" && item.SchemePath.SequenceEqual(["second"])
+            && item.Kind == "facility" && item.Entity == "Crane2");
+        Assert.Contains(result.NodeMetrics, item => item.NodeId == "first" && item.SchemePath.Count == 0
+            && item.Kind == "queue" && item.Entity == "worker_Waiting" && item.Source == "Waiting");
+        Assert.Equal(8, result.NodeMetrics.Count);
+    }
+
+    [Fact]
+    public void Generate_UsesSelectedMetricFromExactCompositePath()
+    {
+        static TebNode Stage(string id, string device) => new()
+        {
+            Id = id, NameInModel = id, Kind = TebKinds.Composite,
+            Parameters = [new TebParameter { NameInModel = "Device", Value = device }],
+            Child = new TebScheme { Nodes = [Teb("worker", "Work", "SEIZE Device\nRELEASE Device\nTERMINATE")] },
+        };
+        var composite = new TebNode
+        {
+            Id = "factory", NameInModel = "factory", Kind = TebKinds.Composite,
+            SchemeMetric = new SchemeMetric("facility", "Device", ["second", "worker"]),
+            Child = new TebScheme { Nodes = [Stage("first", "Crane1"), Stage("second", "Crane2")] },
+        };
+
+        var result = ModelGenerator.Generate(new TebScheme { Nodes = [composite] }, "M");
+
+        Assert.True(result.Success, string.Join("\n", result.Messages));
+        var selected = Assert.Single(result.NodeMetrics, item => item.NodeId == "factory");
+        Assert.Empty(selected.SchemePath);
+        Assert.Equal("Crane2", selected.Entity);
+    }
+
+    [Fact]
+    public void Generate_SkipsMetricsWithoutAStableReportName()
+    {
+        var scheme = new TebScheme
+        {
+            Nodes =
+            [
+                new TebNode
+                {
+                    Id = "data", Kind = TebKinds.Data,
+                    Entities = [new DataEntity { Type = DataEntityTypes.Equ, Name = "Crane", Value = "17" }],
+                },
+                Teb("named", "Named", "SEIZE Crane\nRELEASE Crane\nTERMINATE"),
+                Teb("numeric", "Numeric", "PREEMPT 17\nRETURN 17\nTERMINATE"),
+                Teb("queue", "Queue", "QUEUE 17\nDEPART 17\nTERMINATE"),
+            ],
+        };
+
+        var result = ModelGenerator.Generate(scheme, "M");
+
+        Assert.True(result.Success, string.Join("\n", result.Messages));
+        var metric = Assert.Single(result.NodeMetrics);
+        Assert.Equal("queue", metric.Kind);
+        Assert.Equal("17", metric.Entity);
     }
 
     [Fact]

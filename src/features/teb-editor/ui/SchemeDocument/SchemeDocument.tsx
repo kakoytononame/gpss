@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type WheelEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type WheelEvent } from 'react';
 import { readLibraryPayload, type LibraryDropPayload } from '../../../../shared/lib/libraryDrag';
 import { clamp } from '../../../../shared/lib/utils';
 import type { StudioTebNode } from '../../../../shared/types/project';
@@ -7,7 +7,8 @@ import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
 import { pathHeaders, schemeAtPath, schemeExtent } from '../../model/projectScheme';
 import { SIMULATION_STATE_LABELS } from '../../model/simulationLabels';
 import { linkUsesFirstAvailable } from '../../model/linkInsertion';
-import { useTebEditorStore } from '../../store/useTebEditorStore';
+import { selectSchemeReport, useTebEditorStore } from '../../store/useTebEditorStore';
+import { metricsForLevel } from './schemeMetrics';
 import { findLibraryPlacement } from './libraryPlacement';
 import {
   buildLinkId,
@@ -87,6 +88,12 @@ export function SchemeDocument() {
   const project = useTebEditorStore((state) => state.project);
   const projectModel = useTebEditorStore((state) => state.project?.Models[state.projectModelIndex]);
   const schemePath = useTebEditorStore((state) => state.schemePath);
+  const metricsVisible = useTebEditorStore((state) => state.schemeMetricsVisible);
+  const setMetricsVisible = useTebEditorStore((state) => state.setSchemeMetricsVisible);
+  const report = useTebEditorStore(selectSchemeReport);
+  const openMetricReportRow = useTebEditorStore((state) => state.openMetricReportRow);
+  const simulationBusy = useTebEditorStore((state) => state.simulationBusy);
+  const nodeMetrics = useMemo(() => metricsForLevel(metricsVisible ? report : null, schemePath), [metricsVisible, report, schemePath]);
   const projectBusy = useTebEditorStore((state) => state.projectBusy);
   const projectDirty = useTebEditorStore((state) => state.projectDirty);
   const leaveToSchemeLevel = useTebEditorStore((state) => state.leaveToSchemeLevel);
@@ -658,6 +665,9 @@ export function SchemeDocument() {
             <IconButton label="Свойства ТЭБа" title="Открыть свойства составного ТЭБа" onClick={() => openProjectTeb(selectedNode.id)} />
           )}
           <IconButton label="Старт" title="Запустить моделирование" onClick={() => void startSimulation()} />
+          <button type="button" className="icon-button scheme-metrics-toggle" aria-pressed={metricsVisible} onClick={() => setMetricsVisible(!metricsVisible)}>
+            Показатели
+          </button>
           <IconButton label="Стоп" title="Остановить моделирование" onClick={() => void stopSimulation()} />
           <IconButton label="Удалить" title="Удалить выбранный объект" disabled={!selection} onClick={deleteSelection} />
           <IconButton label="Сброс" title="Восстановить схему" onClick={resetScheme} />
@@ -665,6 +675,27 @@ export function SchemeDocument() {
       </div>
 
       <div className="scheme-workspace">
+        {metricsVisible && (
+          <div className="scheme-metrics-info" role="status">
+            {simulationBusy ? (
+              'Идёт моделирование…'
+            ) : report ? (
+              nodeMetrics.size > 0 ? (
+                <>
+                  Загрузка устройств, % <span aria-hidden="true">·</span> Среднее ожидание, {project ? 'ед. модельного времени' : 'мин'}
+                </>
+              ) : (
+                'В отчёте нет показателей для блоков этого уровня.'
+              )
+            ) : simulationState === 'error' ? (
+              'Запуск завершился с ошибкой. Подробности в журнале.'
+            ) : project ? (
+              'Сгенерируйте текст текущей схемы и запустите модель.'
+            ) : (
+              'Запустите исходную модель «Столовая», чтобы увидеть показатели.'
+            )}
+          </div>
+        )}
         <div
           className={`scheme-canvas${panning ? ' is-panning' : ''}`}
           ref={canvasRef}
@@ -755,18 +786,48 @@ export function SchemeDocument() {
 
             {visibleNodes.map((node) => {
               const isSelected = selection?.type === 'node' && selection.id === node.id;
+              const metrics = nodeMetrics.get(node.id);
               return (
-                <SchemeNodeView
-                  key={node.id}
-                  node={node}
-                  zoom={zoom}
-                  isSelected={isSelected}
-                  isConnectionTarget={connectionTarget?.id === node.id}
-                  showPorts={isSelected || Boolean(connectionDrag)}
-                  onPointerDown={handleNodePointerDown}
-                  onPortPointerDown={handlePortPointerDown}
-                  onOpen={() => openSchemeNode(node.id)}
-                />
+                <Fragment key={node.id}>
+                  <SchemeNodeView
+                    node={node}
+                    zoom={zoom}
+                    isSelected={isSelected}
+                    isConnectionTarget={connectionTarget?.id === node.id}
+                    showPorts={isSelected || Boolean(connectionDrag)}
+                    onPointerDown={handleNodePointerDown}
+                    onPortPointerDown={handlePortPointerDown}
+                    onOpen={() => openSchemeNode(node.id)}
+                  />
+                  {metrics && (
+                    <div
+                      className="scheme-node-metrics"
+                      aria-label={`Показатели блока ${node.label}`}
+                      role="group"
+                      style={{ left: node.x * zoom, top: (node.y + node.height) * zoom + 2, width: node.width * zoom }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                    >
+                      {metrics.map((metric) => {
+                        const title =
+                          metric.kind === 'facility'
+                            ? `Загрузка ${metric.entity} — ${metric.value}`
+                            : `Среднее ожидание ${metric.entity} — ${metric.value} ${project ? 'ед. времени' : 'мин'}`;
+                        return (
+                          <button
+                            key={`${metric.section}/${metric.entity}`}
+                            type="button"
+                            title={title}
+                            aria-label={`${title}, открыть строку отчёта`}
+                            onClick={() => openMetricReportRow(metric.section, metric.entity)}
+                          >
+                            <span className="scheme-node-metrics__entity">{metric.entity}</span>
+                            <strong>{metric.value}</strong>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Fragment>
               );
             })}
 
@@ -783,7 +844,7 @@ export function SchemeDocument() {
               </div>
             ) : null}
 
-            <div className="scheme-caption">Состояние моделирования: {SIMULATION_STATE_LABELS[simulationState]}</div>
+            {!metricsVisible && <div className="scheme-caption">Состояние моделирования: {SIMULATION_STATE_LABELS[simulationState]}</div>}
           </div>
         </div>
 

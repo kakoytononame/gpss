@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StudioProject, StudioTebLink, StudioTebNode } from '../../../shared/types/project';
 import { createProjectNode, emptyScheme } from './projectScheme';
-import { createLibraryTemplate, instantiateLibraryTemplate, saveLibraryType, type LibraryTypeOptions } from './tebLibraries';
+import { createLibraryTemplate, instantiateLibraryTemplate, libraryMetricOptions, saveLibraryType, type LibraryTypeOptions } from './tebLibraries';
 import { projectTebTests } from './tebTests';
 
 const options: LibraryTypeOptions = {
@@ -122,6 +122,33 @@ describe('TEB libraries', () => {
     expect(instance.Child!.Decors).toEqual(source.Child!.Decors);
     expect(instance.Child!.Decors[0]).not.toBe(source.Child!.Decors[0]);
     expect(source.Child!.Links).toHaveLength(3);
+  });
+
+  it('distinguishes resources with identical names in different nested schemes and remaps the chosen path for each copy', () => {
+    function branch(id: string): StudioTebNode {
+      return { ...node(id), Kind: 'composite', Child: { ...emptyScheme(), Nodes: [node('service')] } };
+    }
+    const source: StudioTebNode = {
+      ...node('source'),
+      Kind: 'composite',
+      Child: { ...emptyScheme(), Nodes: [branch('first'), branch('second')] },
+    };
+    const variants = libraryMetricOptions(source, [
+      { NodeId: 'service', SchemePath: ['source', 'first'], Kind: 'facility', Source: 'cash', Entity: 'first_service_cash' },
+      { NodeId: 'service', SchemePath: ['source', 'second'], Kind: 'facility', Source: 'cash', Entity: 'second_service_cash' },
+    ]);
+    expect(variants.map(({ label }) => label)).toEqual(['Загрузка устройства — first / service / cash', 'Загрузка устройства — second / service / cash']);
+    const [library] = saveLibraryType(projectWith(source), source, { ...options, schemeMetric: variants[1].metric }).Libraries;
+    const [entry] = library.Classes;
+    const templateBranch = entry.Template.Child!.Nodes[1];
+    expect(entry.Template.SchemeMetric).toEqual({ Kind: 'facility', Source: 'cash', NodePath: [templateBranch.Id, templateBranch.Child!.Nodes[0].Id] });
+
+    const instance = instantiateLibraryTemplate(library, entry, emptyScheme(), { x: 1, y: 2 });
+    const instanceBranch = instance.Child!.Nodes[1];
+    expect(instance.SchemeMetric).toEqual({ Kind: 'facility', Source: 'cash', NodePath: [instanceBranch.Id, instanceBranch.Child!.Nodes[0].Id] });
+    expect(instance.SchemeMetric).not.toEqual(entry.Template.SchemeMetric);
+    expect(source.SchemeMetric).toBeUndefined();
+    expect(createLibraryTemplate(instance, { ...options, schemeMetric: null }).SchemeMetric).toBeNull();
   });
 
   it('guards editable libraries and unique class names within each category', () => {

@@ -115,6 +115,7 @@ const node = object({
   LibraryId: optionalString,
   LibraryItemId: optionalString,
   IconShape: optionalString,
+  SchemeMetric: optional(object({ Kind: oneOf('facility', 'queue'), Source: nonEmptyString, NodePath: optional(array(nonEmptyString)) })),
   Shape: optionalString,
   ImageName: optionalString,
   ImageUrl: optional(embeddedImage),

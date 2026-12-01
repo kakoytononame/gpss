@@ -6,7 +6,8 @@ import type { IssueItem, SimulationCommand, SimulationState } from '../../../../
 import { withDocument } from '../../model/documents';
 import { appendLogLines, journalLine } from '../../model/modelLog';
 import { syncFailureMessage } from '../helpers';
-import type { SimulationSliceActions, SimulationSliceState, TebEditorStore } from '../types';
+import { resetSimulationContext, selectMetricBindings, selectSchemeReport } from '../schemeReport';
+import type { SchemeMetricBindings, SimulationSliceActions, SimulationSliceState, TebEditorStore } from '../types';
 
 const MODEL_NAME = 'Столовая';
 const DEFAULT_EXAMPLE_ID = 'canteen';
@@ -72,16 +73,22 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
   const api = () => createSimulationApi(get().apiBaseUrl);
 
   /** Applies a server response: journal, state, report, issues and TEB test status. */
-  const applyResult = (result: SimulationResult, successMessage: string) => {
+  const applyResult = (result: SimulationResult, successMessage: string, sessionBindings?: SchemeMetricBindings | null) => {
     set((state) => {
       const failed = !result.Success;
       const reportChanged = result.Report !== null && result.Report.EndTime !== state.simulationReport?.EndTime;
 
       return {
-        simulationBusy: false,
         simulationSessionId: result.SessionId ?? state.simulationSessionId,
         simulationState: RUN_STATE[result.State],
         simulationReport: result.Report ?? state.simulationReport,
+        ...(sessionBindings === undefined
+          ? {}
+          : {
+              simulationSessionBindings: sessionBindings,
+              schemeReport:
+                result.Success && result.State !== 'idle' && result.Report && sessionBindings ? { report: result.Report, bindings: sessionBindings } : null,
+            }),
         modelState: result.BlockLines
           ? {
               clock: result.Clock,
@@ -111,42 +118,55 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
 
   const failRequest = (error: unknown) => {
     set((state) => ({
-      simulationBusy: false,
       simulationState: 'error',
+      schemeReport: null,
       syncStatus: 'offline',
       syncMessage: error instanceof TebApiError ? `Симулятор: ${error.message}` : `Сервер моделирования недоступен. ${syncFailureMessage(error)}`,
       modelLogText: appendLogLines(state.modelLogText, [journalLine('Сервер моделирования недоступен.')]),
     }));
   };
 
-  const createSession = async () => {
-    const { project, projectModelIndex, modelText, breakpointLines, simulationMonitoring } = get();
+  const createSession = async (isCurrent: () => boolean) => {
+    const state = get();
+    const { project, projectModelIndex, modelText, breakpointLines, simulationMonitoring } = state;
+    const bindings = selectMetricBindings(state);
     const modelName = project?.Models[projectModelIndex]?.Name ?? MODEL_NAME;
     const result = await api().createSession(modelText, modelName, breakpointLines, simulationMonitoring);
-    applyResult(result, result.State === 'completed' ? 'Моделирование завершено.' : 'Модель оттранслирована.');
+    if (!isCurrent()) return null;
+
+    applyResult(result, result.State === 'completed' ? 'Моделирование завершено.' : 'Модель оттранслирована.', bindings);
     return result;
   };
 
   /** Runs a command in the current session, re-creating it if the server forgot it (restart / expiry). */
-  const execute = async (commandText: string) => {
+  const execute = async (commandText: string, isCurrent: () => boolean) => {
     let sessionId = get().simulationSessionId;
     if (!sessionId) {
-      const created = await createSession();
-      if (!created.SessionId) {
+      const created = await createSession(isCurrent);
+      if (!created?.SessionId) {
         return;
       }
 
       sessionId = created.SessionId;
     }
 
+    const executeInSession = async (id: string) => {
+      const bindings = get().simulationSessionBindings;
+      const result = await api().execute(id, commandText);
+      if (isCurrent() && get().simulationSessionId === id) {
+        applyResult(result, `Команда ${commandText} выполнена.`, bindings);
+      }
+    };
+
     try {
-      applyResult(await api().execute(sessionId, commandText), `Команда ${commandText} выполнена.`);
+      await executeInSession(sessionId);
     } catch (error) {
+      if (!isCurrent() || get().simulationSessionId !== sessionId) return;
       if (error instanceof TebApiError && error.status === 404) {
-        set({ simulationSessionId: null });
-        const created = await createSession();
-        if (created.SessionId) {
-          applyResult(await api().execute(created.SessionId, commandText), `Команда ${commandText} выполнена.`);
+        set({ simulationSessionId: null, simulationSessionBindings: null, schemeReport: null });
+        const created = await createSession(isCurrent);
+        if (created?.SessionId) {
+          await executeInSession(created.SessionId);
         }
 
         return;
@@ -163,8 +183,9 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     set({ syncStatus, syncMessage });
   };
 
-  const withBusy = async (action: () => Promise<void>) => {
-    if (get().simulationBusy) {
+  const withBusy = async (action: (isCurrent: () => boolean) => Promise<void>) => {
+    const { simulationBusy, simulationContextId } = get();
+    if (simulationBusy) {
       return;
     }
 
@@ -174,13 +195,14 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
       return;
     }
 
+    const isCurrent = () => get().simulationContextId === simulationContextId;
     set({ simulationBusy: true, simulationState: 'running', syncStatus: 'syncing', syncMessage: 'Выполняется моделирование...' });
     try {
-      await action();
+      await action(isCurrent);
     } catch (error) {
-      failRequest(error);
+      if (isCurrent()) failRequest(error);
     } finally {
-      set({ simulationBusy: false });
+      if (isCurrent()) set({ simulationBusy: false });
     }
   };
 
@@ -188,7 +210,12 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     simulationState: 'idle',
     modelText: '',
     simulationSessionId: null,
+    simulationContextId: 0,
+    simulationSessionBindings: null,
     simulationReport: null,
+    schemeReport: null,
+    reportRowTarget: null,
+    exampleModelText: null,
     simulationBusy: false,
     commandLineFocusRequest: 0,
     breakpointLines: [],
@@ -197,15 +224,16 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     simulationStartCount: 1,
 
     async loadExampleModel() {
-      if (get().modelText.trim()) {
+      if (get().project || get().exampleModelText) {
         return;
       }
 
       try {
         const example = await api().getExample(DEFAULT_EXAMPLE_ID);
-        if (!get().modelText.trim()) {
-          set({ modelText: example.Text });
-        }
+        set((state) => ({
+          exampleModelText: example.Id === DEFAULT_EXAMPLE_ID ? example.Text : null,
+          modelText: !state.project && !state.modelText.trim() ? example.Text : state.modelText,
+        }));
       } catch {
         // Offline: the model text stays empty until the server is reachable.
       }
@@ -213,12 +241,22 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
 
     setModelText(text) {
       // A changed model invalidates the translated session.
-      set({ modelText: text, simulationSessionId: null, modelState: null, syncMessage: 'Текст модели изменен.' });
+      set((state) =>
+        text === state.modelText
+          ? state
+          : {
+              ...resetSimulationContext(state),
+              modelText: text,
+              syncMessage: 'Текст модели изменён.',
+            },
+      );
     },
 
     async validateModelText() {
-      await withBusy(async () => {
+      await withBusy(async (isCurrent) => {
         const result = await api().translate(get().modelText);
+        if (!isCurrent()) return;
+
         applyResult({ ...result, State: result.Success ? 'idle' : 'error' }, 'Трансляция модели выполнена без ошибок.');
         if (!result.Success) {
           navigateKeepingStatus(() => get().openIssuesPanel());
@@ -227,14 +265,22 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     },
 
     async startSimulation() {
-      await withBusy(async () => {
-        set((state) => ({ simulationSessionId: null, openDocuments: withDocument(state.openDocuments, 'model-log') }));
-        const created = await createSession();
+      await withBusy(async (isCurrent) => {
+        set((state) => ({
+          simulationSessionId: null,
+          simulationSessionBindings: null,
+          schemeReport: null,
+          openDocuments: withDocument(state.openDocuments, 'model-log'),
+        }));
+        const created = await createSession(isCurrent);
+        if (!created) return;
 
         if (created.SessionId && created.State === 'idle') {
           // The model has no START statement: run it for the default termination count (1, or the form's).
-          await execute(`START ${Math.max(1, get().simulationStartCount)}`);
+          await execute(`START ${Math.max(1, get().simulationStartCount)}`, isCurrent);
         }
+
+        if (!isCurrent()) return;
 
         const { simulationState } = get();
         if (simulationState === 'completed') {
@@ -254,16 +300,18 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
         return;
       }
 
-      await withBusy(() => execute('HALT'));
-      set({ simulationState: 'stopped' });
+      await withBusy(async (isCurrent) => {
+        await execute('HALT', isCurrent);
+        if (isCurrent()) set({ simulationState: 'stopped' });
+      });
     },
 
     async runSimulationCommand(command) {
       switch (command) {
         case 'conduct':
-          await withBusy(async () => {
-            set({ simulationSessionId: null });
-            await createSession();
+          await withBusy(async (isCurrent) => {
+            set({ simulationSessionId: null, simulationSessionBindings: null, schemeReport: null });
+            await createSession(isCurrent);
           });
           return;
         case 'show':
@@ -271,11 +319,13 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
           get().activateDocument('model-log');
           get().requestCommandLineFocus();
           return;
-        default:
+        default: {
+          const { simulationContextId } = get();
           await get().executeSimulationCommand(COMMAND_TEXT[command] ?? command.toUpperCase());
-          if (command === 'step') {
+          if (command === 'step' && get().simulationContextId === simulationContextId) {
             get().activateDocument('model-state');
           }
+        }
       }
     },
 
@@ -286,7 +336,19 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
       }
 
       set((state) => ({ modelLogText: appendLogLines(state.modelLogText, [journalLine(`> ${text}`)]) }));
-      await withBusy(() => execute(text));
+      await withBusy((isCurrent) => execute(text, isCurrent));
+    },
+
+    openMetricReportRow(sectionId, entity) {
+      const metrics = selectSchemeReport(get());
+      const section = metrics?.report.Sections.find((item) => item.Id === sectionId);
+      const rowIndex = section?.Rows.findIndex((row) => row[0]?.toUpperCase() === entity.toUpperCase()) ?? -1;
+      if (!metrics || rowIndex < 0) return;
+
+      set((state) => ({
+        reportRowTarget: { report: metrics.report, sectionId, rowIndex, id: (state.reportRowTarget?.id ?? 0) + 1 },
+      }));
+      get().activateDocument('std-report');
     },
 
     requestCommandLineFocus() {
@@ -294,7 +356,7 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     },
 
     async toggleBreakpoint(line) {
-      const { breakpointLines, modelState, simulationSessionId } = get();
+      const { breakpointLines, modelState, simulationSessionId, simulationContextId } = get();
       const block = modelState ? modelState.blockLines.indexOf(line) + 1 : 0;
       if (modelState && block === 0) {
         set({ syncStatus: 'warning', syncMessage: `В строке ${line} нет блока: точку останова поставить нельзя.` });
@@ -310,21 +372,24 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
 
       // The running session gets the stop condition at once; new sessions receive all breakpoint lines.
       if (simulationSessionId && block > 0) {
+        const isCurrent = () => get().simulationContextId === simulationContextId;
         try {
-          await execute(enabled ? `STOP ,${block}` : `STOP ,${block},OFF`);
+          await execute(enabled ? `STOP ,${block}` : `STOP ,${block},OFF`, isCurrent);
         } catch (error) {
-          failRequest(error);
+          if (isCurrent()) failRequest(error);
         }
       }
     },
 
     async clearBreakpoints() {
       set({ breakpointLines: [], syncStatus: 'saved', syncMessage: 'Все точки останова сняты.' });
-      if (get().simulationSessionId) {
+      const { simulationSessionId, simulationContextId } = get();
+      if (simulationSessionId) {
+        const isCurrent = () => get().simulationContextId === simulationContextId;
         try {
-          await execute('STOP');
+          await execute('STOP', isCurrent);
         } catch (error) {
-          failRequest(error);
+          if (isCurrent()) failRequest(error);
         }
       }
     },

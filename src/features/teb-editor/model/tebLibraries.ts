@@ -1,7 +1,7 @@
 import { libraryIdentity } from '../../../shared/lib/libraryIdentity';
 import { createId, deepClone } from '../../../shared/lib/utils';
-import type { StudioProject, StudioTebNode, StudioTebParameter, TebLibrary, TebScheme } from '../../../shared/types/project';
-import { projectNodeIconShape } from './projectScheme';
+import type { GenerationResult, SchemeMetric, StudioProject, StudioTebNode, StudioTebParameter, TebLibrary, TebScheme } from '../../../shared/types/project';
+import { emptyScheme, projectNodeIconShape } from './projectScheme';
 
 export interface LibraryTypeOptions {
   libraryId?: string;
@@ -9,6 +9,7 @@ export interface LibraryTypeOptions {
   category: string;
   name: string;
   iconShape?: string;
+  schemeMetric?: SchemeMetric | null;
   parameters: StudioTebParameter[];
 }
 
@@ -17,16 +18,14 @@ function normalizedName(name: string): string {
 }
 
 /** Re-identifies a copied scheme. Port IDs are local to the node; boundaries refer to their owner's port definitions. */
-function renewSchemeIds(scheme: TebScheme): void {
+function renewSchemeIds(scheme: TebScheme, original: TebScheme): void {
   const ids = new Map<string, string>();
-  for (const node of scheme.Nodes) {
+  scheme.Nodes.forEach((node, index) => {
     const id = createId();
     ids.set(node.Id, id);
     node.Id = id;
-    if (node.Child) {
-      renewSchemeIds(node.Child);
-    }
-  }
+    renewChildIds(node, original.Nodes[index]);
+  });
   for (const boundary of scheme.Boundary) {
     const id = createId();
     ids.set(boundary.Id, id);
@@ -38,6 +37,89 @@ function renewSchemeIds(scheme: TebScheme): void {
     const to = ids.get(link.ToNodeId);
     return from && to ? [{ ...link, Id: createId(), FromNodeId: from, ToNodeId: to }] : [];
   });
+}
+
+function renewChildIds(node: StudioTebNode, original: StudioTebNode): void {
+  if (!node.Child || !original.Child) {
+    return;
+  }
+  renewSchemeIds(node.Child, original.Child);
+
+  const metric = node.SchemeMetric;
+  if (!metric?.NodePath?.length) {
+    return;
+  }
+
+  const path: string[] = [];
+  let originalScheme: TebScheme | null | undefined = original.Child;
+  let copiedScheme: TebScheme | null | undefined = node.Child;
+  for (const id of metric.NodePath) {
+    const index: number | undefined = originalScheme?.Nodes.findIndex((entry) => entry.Id === id);
+    const originalChild: StudioTebNode | undefined = index === undefined ? undefined : originalScheme?.Nodes[index];
+    const copiedChild: StudioTebNode | undefined = index === undefined ? undefined : copiedScheme?.Nodes[index];
+    if (!originalChild || !copiedChild) {
+      return;
+    }
+    path.push(copiedChild.Id);
+    originalScheme = originalChild.Child;
+    copiedScheme = copiedChild.Child;
+  }
+  node.SchemeMetric = { ...metric, NodePath: path };
+}
+
+export function libraryMetricScheme(node: StudioTebNode, parameters: StudioTebParameter[]): TebScheme {
+  function clearMetric(entry: StudioTebNode): StudioTebNode {
+    return { ...entry, SchemeMetric: null, Child: entry.Child && { ...entry.Child, Nodes: entry.Child.Nodes.map(clearMetric) } };
+  }
+
+  return {
+    ...emptyScheme(),
+    Nodes: [
+      clearMetric({
+        ...node,
+        NameInModel: node.NameInModel || 'teb1',
+        InstancesCount: 1,
+        Parameters: parameters.map((parameter) => ({ ...parameter, NameInModel: parameter.NameInModel.trim(), Value: parameter.DefaultValue ?? null })),
+      }),
+    ],
+  };
+}
+
+export function libraryMetricValue(metric: SchemeMetric): string {
+  return JSON.stringify([metric.Kind, metric.Source.toLowerCase(), metric.NodePath ?? []]);
+}
+
+export function libraryMetricOptions(node: StudioTebNode, metrics: GenerationResult['NodeMetrics'] = []): { metric: SchemeMetric; label: string }[] {
+  const options = new Map<string, { metric: SchemeMetric; label: string }>();
+  for (const { NodeId, SchemePath, Kind, Source } of metrics) {
+    const path = [...SchemePath, NodeId];
+    if (path[0] !== node.Id) {
+      continue;
+    }
+    const relativePath = path.slice(1);
+    let owner: StudioTebNode | undefined = node;
+    const labels: string[] = [];
+    for (const id of relativePath) {
+      const siblings: StudioTebNode[] = owner?.Child?.Nodes ?? [];
+      const index = siblings.findIndex((child) => child.Id === id);
+      owner = siblings[index];
+      if (!owner) {
+        break;
+      }
+      const name = owner.Header || owner.NameInModel || id;
+      labels.push(
+        siblings.some((sibling, position) => position !== index && (sibling.Header || sibling.NameInModel) === name) ? `${name} (${index + 1})` : name,
+      );
+    }
+    if (!owner || owner.Kind === 'composite') {
+      continue;
+    }
+
+    const metric = { Kind, Source, NodePath: relativePath };
+    const typeLabel = Kind === 'facility' ? 'Загрузка устройства' : 'Среднее ожидание в очереди';
+    options.set(libraryMetricValue(metric), { metric, label: `${typeLabel} — ${[...labels, Source].join(' / ')}` });
+  }
+  return [...options.values()];
 }
 
 export function createLibraryTemplate(node: StudioTebNode, options: LibraryTypeOptions): StudioTebNode {
@@ -59,9 +141,10 @@ export function createLibraryTemplate(node: StudioTebNode, options: LibraryTypeO
 
   const template = deepClone(node);
   const id = createId();
-  if (template.Child) {
-    renewSchemeIds(template.Child);
+  if (options.schemeMetric !== undefined) {
+    template.SchemeMetric = deepClone(options.schemeMetric);
   }
+  renewChildIds(template, node);
 
   return {
     ...template,
@@ -87,9 +170,7 @@ export function instantiateLibraryTemplate(
   point: { x: number; y: number },
 ): StudioTebNode {
   const node = deepClone(entry.Template);
-  if (node.Child) {
-    renewSchemeIds(node.Child);
-  }
+  renewChildIds(node, entry.Template);
 
   const usedNames = new Set(scheme.Nodes.map((item) => item.NameInModel?.toLowerCase()));
   let index = scheme.Nodes.length + 1;

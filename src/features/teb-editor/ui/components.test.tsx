@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { simulationResult } from '../../../test/fixtures';
+import { mockBackend, simulationResult } from '../../../test/fixtures';
 import { resetStore, store } from '../../../test/store';
 import { IssuesPanel } from '../../../widgets/desktop-shell/IssuesPanel/IssuesPanel';
 import { Ribbon } from '../../../widgets/desktop-shell/Ribbon/Ribbon';
@@ -79,6 +79,28 @@ describe('IssuesPanel', () => {
 });
 
 describe('StandardReportDocument', () => {
+  it('opens the report section and selects the entity row requested from the scheme', async () => {
+    const report = simulationResult().Report!;
+    report.Sections.find((section) => section.Id === 'facilities')?.Rows.unshift(['OTHER', '0.5']);
+    mockBackend((request) => (request.url.endsWith('/sessions') ? { status: 200, body: simulationResult({ Report: report }) } : undefined));
+    await store().loadExampleModel();
+    await store().startSimulation();
+    store().openMetricReportRow('facilities', 'KASSA1');
+    render(<StandardReportDocument />);
+
+    expect(screen.getByRole('button', { name: 'Устройства' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('row', { name: 'KASSA1 0.278' })).toHaveClass('is-selected');
+    expect(screen.getByRole('row', { name: 'OTHER 0.5' })).not.toHaveClass('is-selected');
+  });
+
+  it('handles a report without sections', () => {
+    const report = simulationResult().Report!;
+    resetStore({ simulationReport: { ...report, Sections: [] } });
+    render(<StandardReportDocument />);
+
+    expect(screen.getByText('Нет данных')).toBeInTheDocument();
+  });
+
   it('shows the demo report before the first run and the real one afterwards', async () => {
     const { rerender } = render(<StandardReportDocument />);
     expect(screen.getByText(/демонстрационный/)).toBeInTheDocument();

@@ -1,5 +1,6 @@
 using System.Globalization;
 using GpssStudio.Projects.Model;
+using GpssStudio.Simulation.Blocks;
 using GpssStudio.Simulation.Parsing;
 using GpssStudio.Simulation.Translation;
 
@@ -12,10 +13,13 @@ public sealed record GenerationMessage(string Severity, string Message, string? 
     public const string Info = "info";
 }
 
+public sealed record GeneratedNodeMetric(string NodeId, IReadOnlyList<string> SchemePath, string Kind, string Entity, string Source);
+
 public sealed class GenerationResult
 {
     public required string Text { get; init; }
     public required IReadOnlyList<GenerationMessage> Messages { get; init; }
+    public IReadOnlyList<GeneratedNodeMetric> NodeMetrics { get; init; } = [];
 
     /// <summary>Number of lines produced by the generator (not written by the user).</summary>
     public int GeneratedLines { get; init; }
@@ -87,8 +91,9 @@ public sealed class ModelGenerator
 
         MoveControlStatementsToEnd(lines);
         var text = string.Join("\n", RemoveJumpsToNextLine(lines)).TrimEnd() + "\n";
-        Validate(text);
-        return new GenerationResult { Text = text, Messages = _messages, GeneratedLines = _generatedLines };
+        var model = Translator.Translate(text);
+        Validate(text, model);
+        return new GenerationResult { Text = text, Messages = _messages, GeneratedLines = _generatedLines, NodeMetrics = CollectNodeMetrics(model) };
     }
 
     // ----------------------------------------------------------------- collection
@@ -534,7 +539,7 @@ public sealed class ModelGenerator
 
         foreach (var line in teb.Lines)
         {
-            lines.Add(corrector.Correct(line).Render());
+            lines.Add(CorrectMetricLine(teb, line, corrector));
         }
 
         var lastOutput = teb.Outputs.FirstOrDefault(output => output.Port.Mode == ConnectedBlockModes.LastBlock && output.Targets.Count > 0);
@@ -569,6 +574,125 @@ public sealed class ModelGenerator
 
     private static bool EndsFlow(StatementLine block) =>
         block.Operation == "TERMINATE" || (block.Operation == "TRANSFER" && block.Operands.Count > 1 && block.Operands[0].Length == 0);
+
+    private static string? MetricKind(string? operation) => operation switch
+    {
+        "SEIZE" or "RELEASE" or "PREEMPT" or "RETURN" => "facility",
+        "QUEUE" or "DEPART" => "queue",
+        _ => null,
+    };
+
+    private static string CorrectMetricLine(FlatTeb teb, StatementLine line, NameCorrector corrector)
+    {
+        var corrected = corrector.Correct(line);
+        if (MetricKind(corrected.Operation) is { } kind && line.Operands.FirstOrDefault() is { Length: > 0 } source)
+        {
+            var operand = corrected.Operands[0].Trim();
+            var entity = EntityRef.IsPlainName(operand) ? operand : null;
+            teb.MetricReferences.Add(new MetricReference(kind, entity, source));
+        }
+
+        return corrected.Render();
+    }
+
+    private IReadOnlyList<GeneratedNodeMetric> CollectNodeMetrics(GpssModel model)
+    {
+        var ambiguous = AmbiguousMetricNames(model);
+        var result = new List<GeneratedNodeMetric>();
+        foreach (var teb in _tebs)
+        {
+            var uniqueMetrics = teb.MetricReferences.DistinctBy(item => (item.Kind, item.Entity?.ToUpperInvariant(), item.Source.ToUpperInvariant()));
+            foreach (var metric in uniqueMetrics)
+            {
+                var reference = metric.Entity is { } entity && ambiguous.Contains((metric.Kind, entity.ToUpperInvariant()))
+                    ? metric with { Entity = null }
+                    : metric;
+                for (var scope = teb.Scope; scope.Parent is not null; scope = scope.Parent)
+                {
+                    scope.MetricReferences.Add((teb, reference));
+                }
+
+                if (teb.Node.SchemeMetric is not { } selection || MatchesMetric(selection, [], reference))
+                {
+                    AddMetric(teb.Node, teb.Scope.Path, reference);
+                }
+            }
+        }
+
+        foreach (var scope in _scopes)
+        {
+            if (scope.Composite is not { } composite || scope.Parent is not { } parent)
+            {
+                continue;
+            }
+
+            if (composite.SchemeMetric is { } selection)
+            {
+                foreach (var (teb, reference) in scope.MetricReferences)
+                {
+                    if (MatchesMetric(selection, teb.Scope.Path.Skip(scope.Path.Count).Append(teb.Node.Id), reference))
+                    {
+                        AddMetric(composite, parent.Path, reference);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var references in scope.MetricReferences.Select(item => item.Reference).GroupBy(reference => reference.Kind))
+                {
+                    var entities = references.Select(reference => reference.Entity).Distinct(StringComparer.OrdinalIgnoreCase);
+                    if (entities.Count() == 1)
+                    {
+                        AddMetric(composite, parent.Path, references.First());
+                    }
+                }
+            }
+        }
+
+        return result;
+
+        void AddMetric(TebNode node, IReadOnlyList<string> path, MetricReference reference)
+        {
+            if (reference.Entity is { } entity)
+            {
+                result.Add(new GeneratedNodeMetric(node.Id, path, reference.Kind, entity, reference.Source));
+            }
+        }
+    }
+
+    private static bool MatchesMetric(SchemeMetric selection, IEnumerable<string> nodePath, MetricReference reference) =>
+        selection.Kind == reference.Kind
+        && string.Equals(selection.Source, reference.Source, StringComparison.OrdinalIgnoreCase)
+        && nodePath.SequenceEqual(selection.NodePath ?? []);
+
+    private static HashSet<(string Kind, string Name)> AmbiguousMetricNames(GpssModel model)
+    {
+        // EQU aliases and numeric spellings can refer to the same entity. The report uses the name
+        // which first reached the engine, so a group with several names has no stable report label.
+        var aliases = new List<(string Kind, int Number, string Name)>();
+        foreach (var block in model.Blocks.OfType<EntityBlock>())
+        {
+            var kind = block is FacilityAvailabilityBlock ? "facility" : MetricKind(block.Operation);
+            if (kind is null || block.Entity.LiteralName is not { } name)
+            {
+                continue;
+            }
+
+            if (int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+            {
+                aliases.Add((kind, number, name.ToUpperInvariant()));
+            }
+            else if (model.Constants.TryGetValue(name, out var constant) && constant >= 1 && constant == Math.Floor(constant))
+            {
+                aliases.Add((kind, (int)constant, name.ToUpperInvariant()));
+            }
+        }
+
+        return aliases.GroupBy(item => (item.Kind, item.Number))
+            .Where(group => group.Select(item => item.Name).Distinct().Skip(1).Any())
+            .SelectMany(group => group.Select(item => (item.Kind, item.Name)))
+            .ToHashSet();
+    }
 
     /// <summary>Transition code of an output (manual 3.15.1, "Описание режима перехода транзакта").</summary>
     private void EmitTransition(Output output, List<string> lines, bool labelled)
@@ -622,7 +746,7 @@ public sealed class ModelGenerator
             case TransferModes.CustomModel:
             {
                 var corrector = output.Teb.Corrector!;
-                emitted.AddRange(StatementLine.ParseText(output.Port.GpssText).Select(line => corrector.Correct(line).Render()));
+                emitted.AddRange(StatementLine.ParseText(output.Port.GpssText).Select(line => CorrectMetricLine(output.Teb, line, corrector)));
                 emitted.Add($"TRANSFER ,{targets[0].Entry}");
                 break;
             }
@@ -758,9 +882,8 @@ public sealed class ModelGenerator
     }
 
     /// <summary>The generated text is translated to report syntax errors with their TEB.</summary>
-    private void Validate(string text)
+    private void Validate(string text, GpssModel model)
     {
-        var model = Translator.Translate(text);
         var lines = text.Split('\n');
         foreach (var error in model.Errors)
         {
@@ -794,11 +917,13 @@ public sealed class ModelGenerator
     {
         public Scope? Parent { get; } = parent;
         public TebNode? Composite { get; } = composite;
+        public IReadOnlyList<string> Path { get; } = parent is null || composite is null ? [] : [..parent.Path, composite.Id];
         public string Prefix { get; } = prefix;
         public string Header { get; init; } = string.Empty;
         public List<TebNode> DataTebs { get; } = [];
         public Dictionary<string, string> DataNames { get; } = new(StringComparer.OrdinalIgnoreCase);
         public IReadOnlyDictionary<string, string> Parameters { get; } = ParameterValues(parent?.Parameters, composite?.Parameters ?? []);
+        public List<(FlatTeb Teb, MetricReference Reference)> MetricReferences { get; } = [];
 
         /// <summary>Data described on this level and all enclosing levels; inner descriptions win.</summary>
         public Dictionary<string, string> VisibleDataNames()
@@ -849,7 +974,10 @@ public sealed class ModelGenerator
         public Dictionary<string, string> OutputLabels { get; } = new(StringComparer.OrdinalIgnoreCase);
         public List<Output> Outputs { get; } = [];
         public NameCorrector? Corrector { get; set; }
+        public List<MetricReference> MetricReferences { get; } = [];
     }
+
+    private sealed record MetricReference(string Kind, string? Entity, string Source);
 
     private sealed class Output(FlatTeb teb, TebPort port, int index)
     {

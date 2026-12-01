@@ -58,7 +58,28 @@ public sealed class ProjectApiTests : ApiTestBase
         var id = project.GetProperty("Id").GetString();
         Assert.Equal("Модель 1", project.GetProperty("Models")[0].GetProperty("Name").GetString());
 
-        var document = new { Id = id, Name = "Банк 2", Models = new[] { new { Name = "Основная", Scheme = Scheme() } } };
+        var document = new
+        {
+            Id = id, Name = "Банк 2", Models = new[] { new { Name = "Основная", Scheme = Scheme() } },
+            Libraries = new[]
+            {
+                new
+                {
+                    Id = "library", Name = "Устройства", Classes = new[]
+                    {
+                        new
+                        {
+                            Category = "Касса",
+                            Template = new
+                            {
+                                Id = "template", Kind = "composite", SchemeMetric = new { Kind = "facility", Source = "Cash", NodePath = new[] { "cash" } },
+                                Child = new { Nodes = new[] { new { Id = "cash", Kind = "simple", GpssText = " SEIZE Cash\n RELEASE Cash" } } },
+                            },
+                        },
+                    },
+                },
+            },
+        };
         var saved = await Client.PutAsJsonAsync($"{ProjectsPath}/{id}", document);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
 
@@ -71,6 +92,10 @@ public sealed class ProjectApiTests : ApiTestBase
         Assert.Equal("SEIZE", node.GetProperty("Shape").GetString());
         Assert.Equal("data:image/png;base64,iVBORw0KGgo=", node.GetProperty("ImageUrl").GetString());
         Assert.Equal("teb.png", node.GetProperty("ImageName").GetString());
+        var metric = loaded.GetProperty("Libraries")[0].GetProperty("Classes")[0].GetProperty("Template").GetProperty("SchemeMetric");
+        Assert.Equal("facility", metric.GetProperty("Kind").GetString());
+        Assert.Equal("Cash", metric.GetProperty("Source").GetString());
+        Assert.Equal("cash", metric.GetProperty("NodePath")[0].GetString());
 
         var list = await ReadJsonAsync(await Client.GetAsync(ProjectsPath));
         Assert.Contains(list.EnumerateArray(), item => item.GetProperty("Id").GetString() == id && item.GetProperty("ModelCount").GetInt32() == 1);

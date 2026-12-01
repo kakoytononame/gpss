@@ -16,6 +16,7 @@ import { createTebTestSlice } from './slices/tebTestSlice';
 import type { TebEditorStore } from './types';
 
 export type { TebEditorStore } from './types';
+export { selectSchemeReport } from './schemeReport';
 
 /**
  * Single application store composed from feature slices:

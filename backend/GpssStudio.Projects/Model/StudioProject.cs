@@ -100,6 +100,9 @@ public static class TebKinds
     public const string Transaction = "transaction";
 }
 
+/// <summary>Report metric for this TEB. The optional path identifies a descendant by TEB instance IDs.</summary>
+public sealed record SchemeMetric(string Kind, string Source, IReadOnlyList<string>? NodePath = null);
+
 public sealed class TebNode
 {
     /// <summary>Instance identifier (unique within the project).</summary>
@@ -116,6 +119,7 @@ public sealed class TebNode
     public string? LibraryId { get; set; }
     public string? LibraryItemId { get; set; }
     public string? IconShape { get; set; }
+    public SchemeMetric? SchemeMetric { get; set; }
     public string? Shape { get; set; }
     public string? ImageName { get; set; }
     public string? ImageUrl { get; set; }

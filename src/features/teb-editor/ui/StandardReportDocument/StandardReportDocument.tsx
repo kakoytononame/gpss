@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reportCellKey, selectDemoReportCellEdits } from '../../model/report';
+import type { ReportRowTarget } from '../../store/types';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { DEMO_REPORT_SECTIONS, type ReportSection } from './reportData';
 import './StandardReportDocument.css';
@@ -28,15 +29,34 @@ function useReportSections(): { sections: ReportSection[]; isDemo: boolean } {
 }
 
 export function StandardReportDocument() {
+  const target = useTebEditorStore((state) => (state.reportRowTarget?.report === state.simulationReport ? state.reportRowTarget : null));
+  return <ReportDocumentContent key={target?.id ?? 0} target={target} />;
+}
+
+function ReportDocumentContent({ target }: { target: ReportRowTarget | null }) {
   const modelName = useTebEditorStore((state) => state.simulationReport?.ModelName || state.teb?.header || state.teb?.nameInModel || 'Столовая');
   const editedCells = useTebEditorStore(selectDemoReportCellEdits);
   const setReportCellEdit = useTebEditorStore((state) => state.setReportCellEdit);
   const { sections, isDemo } = useReportSections();
-  const [activeSectionId, setActiveSectionId] = useState('general');
-  const [selectedRows, setSelectedRows] = useState<Record<string, number>>({});
+  const [activeSectionId, setActiveSectionId] = useState(target?.sectionId ?? 'general');
+  const [selectedRows, setSelectedRows] = useState<Record<string, number>>(target ? { [target.sectionId]: target.rowIndex } : {});
   const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
+  const targetRow = useRef<HTMLTableRowElement>(null);
 
   const activeSection = sections.find((section) => section.id === activeSectionId) ?? sections[0];
+  useLayoutEffect(() => {
+    targetRow.current?.focus({ preventScroll: true });
+    targetRow.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, []);
+
+  if (!activeSection) {
+    return (
+      <section className="standard-report-document" aria-label="Стандартный отчёт">
+        <p className="standard-report-empty">Нет данных</p>
+      </section>
+    );
+  }
+
   const selectedRowIndex = selectedRows[activeSection.id] ?? activeSection.selectedRow ?? 0;
 
   function cellValue(rowIndex: number, columnIndex: number, fallback: string): string {
@@ -101,7 +121,13 @@ export function StandardReportDocument() {
               </tr>
             ) : null}
             {activeSection.rows.map((row, rowIndex) => (
-              <tr className={rowIndex === selectedRowIndex ? 'is-selected' : ''} key={`${activeSection.id}-${rowIndex}`} onClick={() => selectRow(rowIndex)}>
+              <tr
+                ref={target?.sectionId === activeSection.id && target.rowIndex === rowIndex ? targetRow : undefined}
+                tabIndex={target?.sectionId === activeSection.id && target.rowIndex === rowIndex ? -1 : undefined}
+                className={rowIndex === selectedRowIndex ? 'is-selected' : ''}
+                key={`${activeSection.id}-${rowIndex}`}
+                onClick={() => selectRow(rowIndex)}
+              >
                 {activeSection.columns.map((column, columnIndex) => {
                   const value = cellValue(rowIndex, columnIndex, row[columnIndex] ?? '');
                   const editing = isEditing(rowIndex, columnIndex);

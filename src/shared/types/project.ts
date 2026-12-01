@@ -160,6 +160,12 @@ export interface TebScheme {
   Boundary: BoundaryConnector[];
 }
 
+export interface SchemeMetric {
+  Kind: 'facility' | 'queue';
+  Source: string;
+  NodePath?: string[] | null;
+}
+
 export interface StudioTebNode {
   Id: string;
   Kind: TebKind;
@@ -170,6 +176,7 @@ export interface StudioTebNode {
   LibraryId?: string | null;
   LibraryItemId?: string | null;
   IconShape?: string | null;
+  SchemeMetric?: SchemeMetric | null;
   Shape?: string | null;
   ImageName?: string | null;
   ImageUrl?: string | null;
@@ -282,9 +289,18 @@ export interface GenerationMessage {
   Teb?: string | null;
 }
 
+export interface GeneratedNodeMetric {
+  NodeId: string;
+  SchemePath: string[];
+  Kind: 'facility' | 'queue';
+  Entity: string;
+  Source: string;
+}
+
 export interface GenerationResult {
   Text: string;
   Messages: GenerationMessage[];
   GeneratedLines: number;
   Success: boolean;
+  NodeMetrics?: GeneratedNodeMetric[];
 }

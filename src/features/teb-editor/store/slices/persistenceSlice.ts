@@ -2,6 +2,7 @@ import type { StateCreator } from 'zustand';
 import { readWorkspaceSnapshot, writeWorkspaceSnapshot } from '../../../../shared/lib/storage';
 import { DEFAULT_OPEN_DOCUMENTS } from '../../model/documents';
 import { createHistory, getApi, safeTabForDocument, snapshotFromState, stateFromWorkspaceSnapshot, syncFailureMessage } from '../helpers';
+import { resetSimulationContext } from '../schemeReport';
 import type { PersistenceActions, TebEditorStore } from '../types';
 import { initialDiagnosticsState } from './diagnosticsSlice';
 import { initialLayoutState } from './layoutSlice';
@@ -12,6 +13,7 @@ export const createPersistenceSlice: StateCreator<TebEditorStore, [], [], Persis
   resetWorkspace() {
     const fallback = sampleDocument(get().mode);
     set({
+      ...resetSimulationContext(get()),
       ...initialLayoutState,
       ...initialSchemeState(),
       ...initialDiagnosticsState(),
@@ -19,8 +21,6 @@ export const createPersistenceSlice: StateCreator<TebEditorStore, [], [], Persis
       openDocuments: [...DEFAULT_OPEN_DOCUMENTS],
       teb: fallback,
       activeTab: safeTabForDocument('general', fallback.type),
-      simulationState: 'idle',
-      simulationSessionId: null,
       simulationReport: null,
       syncStatus: 'idle',
       syncMessage: 'Рабочая область сброшена к демонстрационному состоянию.',

@@ -1,9 +1,11 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { createProjectApi } from '../../../../shared/api/projectApi';
 import { GPSS_BLOCK_ICON_SHAPES } from '../../../../shared/lib/gpssBlockShapes';
 import { BASIC_TEB_SHAPES } from '../../../../shared/lib/tebIconPaths';
-import type { StudioTebNode, TebLibrary } from '../../../../shared/types/project';
+import type { SchemeMetric, StudioTebNode, TebLibrary, TebScheme } from '../../../../shared/types/project';
 import { LibraryItemIcon } from '../../../../shared/ui/LibraryItemIcon/LibraryItemIcon';
 import { projectTemplateIcon } from '../../../../widgets/desktop-shell/ProjectExplorer/explorerTrees';
+import { libraryMetricOptions, libraryMetricScheme, libraryMetricValue } from '../../model/tebLibraries';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import './SchemeLibraryTypeDialog.css';
 
@@ -21,6 +23,7 @@ export function SchemeLibraryTypeDialog({ node, libraries, onClose }: SchemeLibr
   const dialogRef = useRef<HTMLDialogElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const saveType = useTebEditorStore((state) => state.saveSelectedLibraryType);
+  const apiBaseUrl = useTebEditorStore((state) => state.apiBaseUrl);
   const editableLibraries = libraries.filter((library) => library.IsEditable);
   const [libraryId, setLibraryId] = useState(() => (editableLibraries.find((library) => library.Id === node.LibraryId) ?? editableLibraries[0])?.Id ?? '');
   const [newLibraryName, setNewLibraryName] = useState('');
@@ -30,6 +33,13 @@ export function SchemeLibraryTypeDialog({ node, libraries, onClose }: SchemeLibr
   const [parameters, setParameters] = useState(() =>
     node.Parameters.map((parameter) => ({ ...parameter, DefaultValue: parameter.DefaultValue ?? parameter.Value ?? '' })),
   );
+  const [schemeMetric, setSchemeMetric] = useState<SchemeMetric | null>(node.SchemeMetric ?? null);
+  const [metricResult, setMetricResult] = useState<{ scheme: TebScheme; options: ReturnType<typeof libraryMetricOptions> | null } | null>(null);
+  const metricScheme = useMemo(() => libraryMetricScheme(node, parameters), [node, parameters]);
+  const metricPending = metricResult?.scheme !== metricScheme;
+  const metricOptions = metricPending ? null : metricResult.options;
+  const metricValue = schemeMetric ? libraryMetricValue(schemeMetric) : '';
+  const missingMetric = schemeMetric && !metricOptions?.some(({ metric }) => libraryMetricValue(metric) === metricValue);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const selectedLibrary = editableLibraries.find((library) => library.Id === libraryId);
@@ -45,6 +55,29 @@ export function SchemeLibraryTypeDialog({ node, libraries, onClose }: SchemeLibr
     return () => dialog?.close();
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void createProjectApi(apiBaseUrl)
+        .generate(metricScheme, node.Header)
+        .then((generation) => {
+          if (active) {
+            setMetricResult({ scheme: metricScheme, options: libraryMetricOptions(node, generation.NodeMetrics) });
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setMetricResult({ scheme: metricScheme, options: null });
+          }
+        });
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [apiBaseUrl, metricScheme, node]);
+
   function close() {
     dialogRef.current?.close();
     onClose();
@@ -59,7 +92,7 @@ export function SchemeLibraryTypeDialog({ node, libraries, onClose }: SchemeLibr
     setSaving(true);
     setError('');
     try {
-      await saveType({ libraryId: libraryId || undefined, libraryName, category, name, iconShape: iconShape || undefined, parameters }, node.Id);
+      await saveType({ libraryId: libraryId || undefined, libraryName, category, name, iconShape: iconShape || undefined, parameters, schemeMetric }, node.Id);
       close();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить тип блока.');
@@ -127,6 +160,30 @@ export function SchemeLibraryTypeDialog({ node, libraries, onClose }: SchemeLibr
               <LibraryItemIcon item={iconShape ? { iconShape } : currentIcon} />
             </span>
           </label>
+          {(metricOptions?.length || metricPending || metricOptions === null || schemeMetric) && (
+            <label>
+              <span>Показатель на схеме</span>
+              <select
+                value={metricValue}
+                disabled={metricPending}
+                onChange={(event) => setSchemeMetric(metricOptions?.find(({ metric }) => libraryMetricValue(metric) === event.target.value)?.metric ?? null)}
+              >
+                <option value="">Автоматически</option>
+                {metricOptions?.map(({ metric, label }) => (
+                  <option value={libraryMetricValue(metric)} key={libraryMetricValue(metric)}>
+                    {label}
+                  </option>
+                ))}
+                {missingMetric ? (
+                  <option value={metricValue} disabled>
+                    {metricPending ? `Выбранный показатель — ${schemeMetric.Source}` : `Показатель недоступен — ${schemeMetric.Source}`}
+                  </option>
+                ) : null}
+              </select>
+              {metricPending ? <small role="status">Поиск показателей…</small> : null}
+              {!metricPending && metricOptions === null ? <small role="status">Не удалось загрузить показатели.</small> : null}
+            </label>
+          )}
         </fieldset>
         {parameters.length > 0 ? (
           <fieldset className="scheme-library-type__fields scheme-library-type__parameters" disabled={saving}>

@@ -9,8 +9,10 @@ function workshopLibrary(): TebLibrary {
   return { Id: 'workshop', Name: 'Цех', Version: '1.0', IsEditable: true, Classes: [{ Category: 'Станки', Template: template }] };
 }
 
-it('round trips the whole library, including the nested scheme and embedded image', () => {
+it('round trips the whole library, including the nested scheme, embedded image and selected metric', () => {
   const library = workshopLibrary();
+  const { Template } = library.Classes[0];
+  Template.SchemeMetric = { Kind: 'queue', Source: 'Waiting', NodePath: [Template.Child!.Nodes[0].Id] };
   expect(parseLibraryPackage(`\uFEFF${serializeLibraryPackage(library)}`)).toEqual(library);
 });
 

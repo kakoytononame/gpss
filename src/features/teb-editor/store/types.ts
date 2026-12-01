@@ -44,6 +44,7 @@ export interface SyncActions {
 }
 
 export interface WorkspaceLayoutState {
+  schemeMetricsVisible: boolean;
   activeDocument: ActiveDocument | null;
   openDocuments: ActiveDocument[];
   explorerVisible: boolean;
@@ -59,6 +60,7 @@ export interface WorkspaceLayoutState {
 }
 
 export interface WorkspaceLayoutActions {
+  setSchemeMetricsVisible: (visible: boolean) => void;
   activateDocument: (documentId: ActiveDocument) => void;
   closeDocument: (documentId: ActiveDocument) => void;
   focusProjectNode: (nodeId: string) => void;
@@ -120,13 +122,32 @@ export interface TebEditorDataActions {
 
 export type GeneralField = 'nameInModel' | 'header' | 'description';
 
+export type SchemeMetricBindings = NonNullable<GenerationResult['NodeMetrics']>;
+
+export interface SchemeReport {
+  report: SimulationReport;
+  bindings: SchemeMetricBindings;
+}
+
+export interface ReportRowTarget {
+  report: SimulationReport;
+  sectionId: string;
+  rowIndex: number;
+  id: number;
+}
+
 export interface SimulationSliceState {
   simulationState: SimulationState;
   /** Full GPSS model of the project ("Текст модели"). */
   modelText: string;
   /** Server-side simulation session (lives in API memory, not persisted). */
   simulationSessionId: string | null;
+  simulationContextId: number;
+  simulationSessionBindings: SchemeMetricBindings | null;
   simulationReport: SimulationReport | null;
+  schemeReport: SchemeReport | null;
+  reportRowTarget: ReportRowTarget | null;
+  exampleModelText: string | null;
   simulationBusy: boolean;
   /** Incremented to ask the journal to focus its command line. */
   commandLineFocusRequest: number;
@@ -159,6 +180,7 @@ export interface SimulationSliceActions {
   runSimulationCommand: (command: SimulationCommand) => Promise<void>;
   /** Executes any GPSS command, e.g. "START 5" or "SHOW Q$BUF1". */
   executeSimulationCommand: (commandText: string) => Promise<void>;
+  openMetricReportRow: (sectionId: string, entity: string) => void;
   requestCommandLineFocus: () => void;
   /** Sets or removes a breakpoint on a line of the model text (the line must hold a block). */
   toggleBreakpoint: (line: number) => Promise<void>;
@@ -245,6 +267,7 @@ export interface ProjectSliceState {
   projectDirty: boolean;
   projectBusy: boolean;
   generation: GenerationResult | null;
+  generatedSchemeKey: string | null;
   /** Project TEB shown in the TEB editor. */
   editingNode: ProjectTebAddress | null;
   /** Form of the current model shown by the form documents. */

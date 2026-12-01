@@ -3,6 +3,7 @@ import { deepClone } from '../../../shared/lib/utils';
 import type { TabId, TebDocument, WorkspaceSnapshot } from '../../../shared/types/teb';
 import { visibleTabsForType } from '../model/constants';
 import { nodeForDocument } from '../model/documents';
+import { resetSimulationContext } from './schemeReport';
 import type { TebEditorState, TebEditorStore } from './types';
 
 export type SetState = (partial: Partial<TebEditorStore> | ((state: TebEditorStore) => Partial<TebEditorStore>)) => void;
@@ -139,6 +140,7 @@ export function stateFromWorkspaceSnapshot(snapshot: WorkspaceSnapshot, state: T
   const mode = useSnapshotDocument ? snapshot.mode : state.mode;
 
   return {
+    ...resetSimulationContext(state),
     teb,
     mode,
     activeTab: safeTabForDocument(snapshot.activeTab ?? state.activeTab, teb?.type),
@@ -164,7 +166,6 @@ export function stateFromWorkspaceSnapshot(snapshot: WorkspaceSnapshot, state: T
     // Demo tests of older snapshots have no TEB group; real test results always have one.
     tebTests: snapshot.tebTests ? deepClone(snapshot.tebTests.filter((test) => test.group)) : state.tebTests,
     modelText: snapshot.modelText || state.modelText,
-    simulationSessionId: snapshot.modelText && snapshot.modelText !== state.modelText ? null : state.simulationSessionId,
     simulationReport: snapshot.simulationReport ?? state.simulationReport,
     breakpointLines: snapshot.breakpointLines ?? state.breakpointLines,
     syncStatus: 'saved',
