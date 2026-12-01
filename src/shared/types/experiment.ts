@@ -1,4 +1,6 @@
 /** Contracts of `/api/alina-gpss/studio/experiments` (backend/GpssStudio.Simulation/Experiments). */
+import type { RandomSettings } from './simulation';
+
 export type FactorKind = 'Savevalue' | 'Storage' | 'Equ' | 'Operand';
 
 export interface ExperimentFactor {
@@ -48,6 +50,9 @@ export interface ExperimentRun {
   Indicators: Array<number | null>;
   Clock: number;
   Error: string | null;
+  Random?: RandomSettings | null;
+  Journal?: string[] | null;
+  StartCounts?: number[] | null;
 }
 
 export interface ExperimentResult {

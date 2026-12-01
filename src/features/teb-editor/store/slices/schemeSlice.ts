@@ -7,6 +7,7 @@ import { createLibrarySchemeNode } from '../../model/librarySchemeNode';
 import { getInsertionBlock, hasLinkEndpoints, linkInsertionChangesGpssScope, requiresInsertionOperands } from '../../model/linkInsertion';
 import { applySchemeView, createProjectNode, replaceSchemeAtPath, schemeAtPath, tebNodeToDocument, toSchemeView } from '../../model/projectScheme';
 import { instantiateLibraryTemplate } from '../../model/tebLibraries';
+import { duplicateGraphNodes, graphPorts, portConnectionError } from '../../model/schemeGraph';
 import { INITIAL_SCHEME_LINKS, INITIAL_SCHEME_NODES } from '../../model/workspaceData';
 import type { LinkInsertion, SchemeSliceActions, SchemeSliceState, TebEditorStore } from '../types';
 
@@ -108,6 +109,7 @@ export function initialSchemeState(): SchemeSliceState {
     schemeNodes: deepClone(INITIAL_SCHEME_NODES),
     schemeLinks: deepClone(INITIAL_SCHEME_LINKS),
     schemeSelection: DEFAULT_SCHEME_SELECTION,
+    schemeFocus: null,
     linkInsertionHistory: [],
   };
 }
@@ -134,7 +136,65 @@ export const createSchemeSlice: StateCreator<TebEditorStore, [], [], SchemeSlice
   },
 
   setSchemeSelection(selection) {
-    set({ schemeSelection: selection });
+    set({ schemeSelection: selection, schemeFocus: null });
+  },
+
+  connectSchemePorts(output, input) {
+    const state = get();
+    const { schemeNodes, schemeLinks } = state;
+    const current = currentScheme(state);
+    if (state.project && !current) return false;
+    const scheme = current ? applySchemeView(current, schemeNodes, schemeLinks) : null;
+    const from = schemeNodes.find((node) => node.id === output.nodeId);
+    const to = schemeNodes.find((node) => node.id === input.nodeId);
+    const portFrom = from && graphPorts(from, scheme).find((port) => port.direction === 'output' && port.portId === output.portId);
+    const portTo = to && graphPorts(to, scheme).find((port) => port.direction === 'input' && port.portId === input.portId);
+    const error = portConnectionError(portFrom, portTo, schemeLinks, new Map(scheme?.Links.map((link) => [link.Id, link])));
+    if (error) {
+      set({ syncStatus: 'warning', syncMessage: error });
+      return false;
+    }
+
+    const id = createId();
+    const link = { id, from: output.nodeId, to: input.nodeId };
+    const updated = scheme && {
+      ...scheme,
+      Links: [...scheme.Links, {
+        Id: id, FromNodeId: link.from, FromPortId: output.portId, ToNodeId: link.to, ToPortId: input.portId,
+        Priority: 0, Probability: 0, OrderIndex: 0, Points: [],
+      }],
+    };
+    set({
+      ...(updated ? projectSchemeChanges(state, updated) : {}),
+      schemeLinks: [...schemeLinks, link],
+      schemeSelection: { type: 'link', id },
+      schemeFocus: null,
+      syncStatus: 'saved',
+      syncMessage: 'Порты соединены.',
+    });
+    return true;
+  },
+
+  duplicateSchemeNodes(ids) {
+    const state = get();
+    const { schemeNodes, schemeLinks } = state;
+    const current = currentScheme(state);
+    if (state.project && !current) return [];
+    const scheme = current ? applySchemeView(current, schemeNodes, schemeLinks) : null;
+    const result = duplicateGraphNodes(schemeNodes, schemeLinks, ids, scheme);
+    if (!result) return [];
+
+    const selection = { type: 'node' as const, id: result.copies[0].id };
+    set({
+      ...(result.scheme ? projectSchemeChanges(state, result.scheme) : {}),
+      schemeNodes: result.scheme ? refreshBoundaries(result.nodes, toSchemeView(result.scheme).nodes) : result.nodes,
+      schemeLinks: result.links,
+      schemeSelection: selection,
+      schemeFocus: selection,
+      syncStatus: 'saved',
+      syncMessage: `Скопировано блоков: ${result.copies.length}.`,
+    });
+    return result.copies.map((node) => node.id);
   },
 
   getLinkInsertionError(linkId, payload) {

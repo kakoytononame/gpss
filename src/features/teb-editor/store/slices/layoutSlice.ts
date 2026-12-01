@@ -3,6 +3,7 @@ import { DEFAULT_OPEN_DOCUMENTS, documentLabel, nodeForDocument, nodeToDocument,
 import type { SyncActions, SyncState, TebEditorStore, WorkspaceLayoutActions, WorkspaceLayoutState } from '../types';
 
 export const initialLayoutState: WorkspaceLayoutState = {
+  compactPanel: null,
   schemeMetricsVisible: false,
   activeDocument: 'editor',
   openDocuments: DEFAULT_OPEN_DOCUMENTS,
@@ -22,6 +23,10 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
   syncStatus: 'idle',
   syncMessage: 'Ожидание изменений.',
 
+  setCompactPanel(compactPanel) {
+    set({ compactPanel, ...(compactPanel === 'explorer' && { explorerVisible: true }), ...(compactPanel === 'properties' && { rightPanelVisible: true }) });
+  },
+
   setSchemeMetricsVisible(visible) {
     set({ schemeMetricsVisible: visible });
   },
@@ -32,6 +37,7 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
 
   activateDocument(documentId) {
     set((state) => ({
+      compactPanel: null,
       activeDocument: documentId,
       openDocuments: withDocument(state.openDocuments, documentId),
       selectedNodeId: nodeForDocument(documentId),
@@ -62,6 +68,7 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
     set((state) => {
       const nextDocument = nodeToDocument(nodeId);
       return {
+        compactPanel: null,
         selectedNodeId: nodeId,
         activeDocument: nextDocument,
         openDocuments: withDocument(state.openDocuments, nextDocument),
@@ -73,23 +80,26 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
   toggleExplorer() {
     set((state) => ({
       explorerVisible: !state.explorerVisible,
+      compactPanel: state.explorerVisible ? null : 'explorer',
       syncMessage: state.explorerVisible ? 'Панель проекта скрыта.' : 'Панель проекта открыта.',
     }));
   },
 
   showExplorer() {
-    set({ explorerVisible: true });
+    set({ explorerVisible: true, compactPanel: 'explorer' });
   },
 
   toggleRightPanel() {
     set((state) => ({
       rightPanelVisible: !state.rightPanelVisible,
+      compactPanel: state.rightPanelVisible ? null : 'properties',
       syncMessage: state.rightPanelVisible ? 'Правая панель скрыта.' : 'Правая панель открыта.',
     }));
   },
 
-  openRightPanel(tab = 'properties') {
+  openRightPanel(tab = 'properties', revealCompact = true) {
     set({
+      ...(revealCompact && { compactPanel: 'properties' as const }),
       rightPanelVisible: true,
       rightPanelTab: tab,
       syncStatus: 'saved',
@@ -115,7 +125,7 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
   },
 
   openIssuesPanel() {
-    set({ issuesPanelVisible: true, syncStatus: 'saved', syncMessage: 'Открыта панель замечаний и ошибок.' });
+    set({ issuesPanelVisible: true, compactPanel: null, syncStatus: 'saved', syncMessage: 'Открыта панель замечаний и ошибок.' });
   },
 
   setExplorerMode(mode) {
@@ -147,6 +157,6 @@ export const createLayoutSlice: StateCreator<TebEditorStore, [], [], WorkspaceLa
   },
 
   requestProjectSearchFocus() {
-    set((state) => ({ explorerVisible: true, projectSearchFocusRequest: state.projectSearchFocusRequest + 1 }));
+    set((state) => ({ explorerVisible: true, compactPanel: 'explorer', projectSearchFocusRequest: state.projectSearchFocusRequest + 1 }));
   },
 });

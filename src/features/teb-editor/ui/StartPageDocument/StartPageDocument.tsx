@@ -1,4 +1,7 @@
-import { useEffect } from 'react';
+import { createSimulationApi } from '../../../../shared/api/simulationApi';
+import { readRecentProjects, rememberProject } from '../../model/projectHistory';
+import { writeCanvasDraft } from '../../model/projectDrafts';
+import { initialSchemeState } from '../../store/slices/schemeSlice';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import openProjectIcon from '../../../../shared/assets/icons/open-project.png';
 import exampleAgro from '../../../../shared/assets/start-page/example-agro.png';
@@ -6,14 +9,6 @@ import exampleCanteen from '../../../../shared/assets/start-page/example-canteen
 import exampleGas from '../../../../shared/assets/start-page/example-gas.png';
 import examplePort from '../../../../shared/assets/start-page/example-port.png';
 import './StartPageDocument.css';
-
-interface RecentProject {
-  id: string;
-  title: string;
-  lastLaunch: string;
-  location: string;
-  isSelected?: boolean;
-}
 
 interface ExampleProject {
   id: string;
@@ -25,28 +20,11 @@ interface ExampleProject {
 }
 
 const BUNDLED_PROJECT_ID = 'canteen';
-const RECENT_PROJECTS_LIMIT = 6;
 
 function formatLaunch(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }).replace(',', '');
 }
-
-const recentProjects: RecentProject[] = [
-  {
-    id: 'gas',
-    title: 'Автозаправочная станция',
-    lastLaunch: '24.04.2026 12:56',
-    location: 'SampleProjects\\Автозаправочная станция',
-  },
-  {
-    id: 'canteen',
-    title: 'Столовая',
-    lastLaunch: '23.04.2026 17:26',
-    location: 'SampleProjects\\Столовая',
-    isSelected: true,
-  },
-];
 
 const exampleProjects: ExampleProject[] = [
   {
@@ -80,42 +58,32 @@ const exampleProjects: ExampleProject[] = [
 export function StartPageDocument() {
   const activateDocument = useTebEditorStore((state) => state.activateDocument);
   const setStatusMessage = useTebEditorStore((state) => state.setStatusMessage);
-  const serverProjects = useTebEditorStore((state) => state.projects);
+  const apiUrl = useTebEditorStore((state) => state.apiBaseUrl);
   const currentProjectId = useTebEditorStore((state) => state.project?.Id);
-  const loadProjects = useTebEditorStore((state) => state.loadProjects);
   const openServerProject = useTebEditorStore((state) => state.openProject);
+  const recent = readRecentProjects(apiUrl);
 
-  useEffect(() => {
-    void loadProjects();
-  }, [loadProjects]);
-
-  // Projects stored on the server replace the demo list once there are any.
-  const recent: RecentProject[] =
-    serverProjects.length > 0
-      ? serverProjects.slice(0, RECENT_PROJECTS_LIMIT).map((project) => ({
-          id: project.Id,
-          title: project.Name,
-          lastLaunch: formatLaunch(project.UpdatedAt),
-          location: `Сервер, моделей: ${project.ModelCount}`,
-          isSelected: project.Id === currentProjectId,
-        }))
-      : recentProjects;
-
-  /** The "Столовая" demo is bundled; the other GPSS Studio samples are imported on the projects page. */
-  function openProject(projectId: string, message: string) {
-    if (serverProjects.some((project) => project.Id === projectId)) {
-      void openServerProject(projectId);
+  async function openExample(id: string) {
+    if (id !== BUNDLED_PROJECT_ID) {
+      activateDocument('projects');
+      setStatusMessage('Выберите ZIP-архив папки проекта GPSS Studio для импорта примера.');
       return;
     }
-
-    if (projectId === BUNDLED_PROJECT_ID) {
+    const before = useTebEditorStore.getState();
+    try {
+      const text = before.exampleModelText ?? (await createSimulationApi(apiUrl).getExample(id)).Text;
+      const state = useTebEditorStore.getState();
+      if (state.activeDocument !== 'start' || state.project !== before.project) return;
+      if (!state.project) writeCanvasDraft(state);
+      state.closeProject();
+      state.setModelText(text);
+      useTebEditorStore.setState({ exampleModelText: text, ...initialSchemeState() });
+      rememberProject(apiUrl, id, 'Столовая');
       activateDocument('scheme');
-      setStatusMessage(message, 'saved');
-      return;
+      setStatusMessage('Открыт пример «Столовая».', 'saved');
+    } catch {
+      setStatusMessage('Не удалось загрузить пример «Столовая». Проверьте соединение и повторите открытие.', 'offline');
     }
-
-    activateDocument('projects');
-    setStatusMessage(`${message} Импортируйте проект из GPSS Studio (ZIP-архив папки проекта).`, 'saved');
   }
 
   return (
@@ -124,17 +92,13 @@ export function StartPageDocument() {
         <h2 className="start-page__title">Последние открытые проекты:</h2>
 
         <div className="recent-projects">
+          {recent.length === 0 && <p>Вы ещё не открывали проекты в этом браузере.</p>}
           {recent.map((project) => (
             <button
-              className={`recent-project ${project.isSelected ? 'is-selected' : ''}`}
+              className={`recent-project ${project.id === currentProjectId ? 'is-selected' : ''}`}
               key={project.id}
               type="button"
-              onClick={() =>
-                openProject(
-                  project.id,
-                  project.id === BUNDLED_PROJECT_ID ? `Открыт проект: ${project.title}.` : `Подготовлено открытие проекта: ${project.title}.`,
-                )
-              }
+              onClick={() => (project.id === BUNDLED_PROJECT_ID ? void openExample(project.id) : void openServerProject(project.id))}
             >
               <img className="recent-project__icon" src={openProjectIcon} alt="" aria-hidden="true" />
 
@@ -143,12 +107,12 @@ export function StartPageDocument() {
 
                 <div className="recent-project__meta">
                   <span className="recent-project__meta-label">Прошлый запуск:</span>
-                  <span className="recent-project__meta-value">{project.lastLaunch}</span>
+                  <span className="recent-project__meta-value">{formatLaunch(project.openedAt)}</span>
                 </div>
 
                 <div className="recent-project__meta">
                   <span className="recent-project__meta-label">Расположение:</span>
-                  <span className="recent-project__meta-value">{project.location}</span>
+                  <span className="recent-project__meta-value">{project.id === BUNDLED_PROJECT_ID ? 'Встроенный пример' : 'Сервер проектов'}</span>
                 </div>
               </div>
             </button>
@@ -165,7 +129,7 @@ export function StartPageDocument() {
               className={`start-example ${project.isSelected ? 'is-selected' : ''}`}
               key={project.id}
               type="button"
-              onClick={() => openProject(project.id, `Выбран пример проекта: ${project.title}.`)}
+              onClick={() => void openExample(project.id)}
             >
               <img className="start-example__image" src={project.image} alt="" aria-hidden="true" />
               <div className="start-example__content">
@@ -174,6 +138,7 @@ export function StartPageDocument() {
                   {project.badge ? <span className="start-example__badge">{project.badge}</span> : null}
                 </div>
                 <p className="start-example__description">{project.description}</p>
+                <small>{project.id === BUNDLED_PROJECT_ID ? 'Открыть встроенный пример' : 'Импортировать из ZIP'}</small>
               </div>
             </button>
           ))}

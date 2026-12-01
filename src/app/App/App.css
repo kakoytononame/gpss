@@ -75,6 +75,23 @@
   font-size: 1rem;
 }
 
+.project-draft-dialog {
+  max-width: min(460px, calc(100vw - 24px));
+  border: 1px solid var(--line-strong);
+  overflow-wrap: anywhere;
+}
+.project-draft-dialog::backdrop {
+  background: rgb(22 37 52 / 26%);
+}
+.project-draft-dialog h2 {
+  margin-top: 0;
+}
+.project-draft-dialog > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .global-status {
   min-height: 22px;
   padding: 2px 8px;
@@ -120,5 +137,63 @@
   .global-status span {
     white-space: normal;
     text-overflow: clip;
+  }
+}
+
+.compact-panels {
+  display: none;
+}
+@media (max-width: 860px) {
+  .gpss-desktop {
+    height: 100dvh;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  .compact-panels {
+    display: flex;
+    padding: 3px 4px;
+    gap: 3px;
+    background: #edf2f7;
+  }
+  .compact-panels button {
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    font: inherit;
+  }
+  .compact-panels button[aria-pressed='true'] {
+    background: white;
+    border-color: #9eb4cc;
+  }
+  .gpss-desktop .workbench {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .gpss-desktop .explorer-dock,
+  .gpss-desktop .right-dock-panel {
+    display: none;
+  }
+  .gpss-desktop[data-compact-panel='explorer'] .explorer-dock {
+    display: block;
+  }
+  .gpss-desktop[data-compact-panel='explorer'] .project-explorer {
+    display: grid;
+    width: 100%;
+  }
+  .gpss-desktop[data-compact-panel='properties'] .right-dock-panel {
+    display: grid;
+  }
+  .gpss-desktop:not([data-compact-panel='document']) .document-host {
+    display: none;
+  }
+  .gpss-desktop .document-host--with-issues {
+    grid-template-rows: auto minmax(0, 1fr) min(140px, 24dvh);
+  }
+  .gpss-desktop .issues-table {
+    min-width: 0;
+  }
+  .gpss-desktop .issues-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gpss-desktop .issues-row span:not(:first-child) {
+    display: none;
   }
 }

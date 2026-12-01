@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { ProjectDraftRecovery } from '../../features/teb-editor/ui/ProjectsDocument/ProjectDraftRecovery';
+import { latestCanvasDraft, latestDraft } from '../../features/teb-editor/model/projectDrafts';
 import { ModelLogDocument } from '../../features/teb-editor/ui/ModelLogDocument/ModelLogDocument';
 import { ExperimentsDocument } from '../../features/teb-editor/ui/ExperimentsDocument/ExperimentsDocument';
 import { FinalReportDocument } from '../../features/teb-editor/ui/FinalReportDocument/FinalReportDocument';
@@ -59,6 +61,7 @@ function ActiveDocumentView() {
 
 /** Loads the TEB from the API, then restores the saved workspace layout. */
 function useInitialLoad() {
+  const [ready, setReady] = useState(false);
   const load = useTebEditorStore((state) => state.load);
   const loadWorkspaceSnapshot = useTebEditorStore((state) => state.loadWorkspaceSnapshot);
   const loadExampleModel = useTebEditorStore((state) => state.loadExampleModel);
@@ -68,12 +71,26 @@ function useInitialLoad() {
 
     void load()
       .then(() => (cancelled ? undefined : loadWorkspaceSnapshot({ quiet: true })))
-      .then(() => (cancelled ? undefined : loadExampleModel()));
+      .then(async () => {
+        if (cancelled) return;
+        const state = useTebEditorStore.getState();
+        const draft = latestDraft(state.apiBaseUrl);
+        const canvasDraft = latestCanvasDraft(state.apiBaseUrl);
+        if (canvasDraft && (!draft || canvasDraft.savedAt > draft.savedAt)) {
+          if (state.project) state.closeProject();
+          else useTebEditorStore.setState({ pendingCanvasDraft: canvasDraft });
+        } else if (draft && draft.project.Id !== state.project?.Id) {
+          await state.openProject(draft.project.Id, { keepLayout: true });
+        }
+        if (!cancelled) await loadExampleModel();
+        if (!cancelled) setReady(true);
+      });
 
     return () => {
       cancelled = true;
     };
   }, [load, loadWorkspaceSnapshot, loadExampleModel]);
+  return ready;
 }
 
 export default function App() {
@@ -83,12 +100,15 @@ export default function App() {
   const activateDocument = useTebEditorStore((state) => state.activateDocument);
   const closeDocument = useTebEditorStore((state) => state.closeDocument);
   const explorerVisible = useTebEditorStore((state) => state.explorerVisible);
+  const compactPanel = useTebEditorStore((state) => state.compactPanel);
+  const setCompactPanel = useTebEditorStore((state) => state.setCompactPanel);
+  const toggleIssues = useTebEditorStore((state) => state.toggleIssuesPanel);
   const rightPanelVisible = useTebEditorStore((state) => state.rightPanelVisible);
   const issuesPanelVisible = useTebEditorStore((state) => state.issuesPanelVisible);
   const syncMessage = useTebEditorStore((state) => state.syncMessage);
   const simulationState = useTebEditorStore((state) => state.simulationState);
   const [explorerAutoHide, setExplorerAutoHide] = useState(false);
-  useInitialLoad();
+  const ready = useInitialLoad();
 
   const desktopClassName = classNames(
     'gpss-desktop',
@@ -98,8 +118,29 @@ export default function App() {
   );
 
   return (
-    <main className={desktopClassName}>
+    <main className={desktopClassName} data-compact-panel={compactPanel ?? 'document'}>
+      {ready && <ProjectDraftRecovery />}
       <Ribbon />
+      <nav className="compact-panels" aria-label="Рабочие панели">
+        <button aria-pressed={!compactPanel} onClick={() => setCompactPanel(null)}>
+          Документ
+        </button>
+        <button aria-pressed={compactPanel === 'explorer'} onClick={() => setCompactPanel(compactPanel === 'explorer' ? null : 'explorer')}>
+          Проект
+        </button>
+        <button aria-pressed={compactPanel === 'properties'} onClick={() => setCompactPanel(compactPanel === 'properties' ? null : 'properties')}>
+          Свойства
+        </button>
+        <button
+          aria-pressed={issuesPanelVisible && !compactPanel}
+          onClick={() => {
+            setCompactPanel(null);
+            if (!compactPanel || !issuesPanelVisible) toggleIssues();
+          }}
+        >
+          Замечания
+        </button>
+      </nav>
 
       <div className="workbench">
         {explorerVisible ? (

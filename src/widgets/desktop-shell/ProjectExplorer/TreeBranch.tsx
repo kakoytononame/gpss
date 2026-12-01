@@ -3,6 +3,7 @@ import { writeLibraryPayload } from '../../../shared/lib/libraryDrag';
 import { classNames } from '../../../shared/lib/utils';
 import { LibraryItemIcon } from '../../../shared/ui/LibraryItemIcon/LibraryItemIcon';
 import { getLibraryDropPayload, type TreeNode } from './explorerTrees';
+import { LibraryInstances } from './LibraryInstances';
 
 interface TreeBranchProps {
   node: TreeNode;
@@ -43,7 +44,7 @@ export function TreeBranch(props: TreeBranchProps) {
       return;
     }
 
-    if (hasChildren && !forceExpanded) {
+    if (hasChildren && !forceExpanded && node.id !== 'results-root') {
       onToggle(node.id);
       return;
     }
@@ -89,6 +90,7 @@ export function TreeBranch(props: TreeBranchProps) {
           {node.label}
         </span>
       </button>
+      {selectedNodeId === node.id && payload && <LibraryInstances item={payload} />}
 
       {isCollapsed ? null : node.children?.map((child) => <TreeBranch {...props} key={child.id} node={child} level={level + 1} />)}
     </div>

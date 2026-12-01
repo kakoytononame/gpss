@@ -67,6 +67,13 @@ function renewChildIds(node: StudioTebNode, original: StudioTebNode): void {
   node.SchemeMetric = { ...metric, NodePath: path };
 }
 
+export function cloneSchemeNode(original: StudioTebNode, id: string): StudioTebNode {
+  const copy = deepClone(original);
+  copy.Id = id;
+  renewChildIds(copy, original);
+  return copy;
+}
+
 export function libraryMetricScheme(node: StudioTebNode, parameters: StudioTebParameter[]): TebScheme {
   function clearMetric(entry: StudioTebNode): StudioTebNode {
     return { ...entry, SchemeMetric: null, Child: entry.Child && { ...entry.Child, Nodes: entry.Child.Nodes.map(clearMetric) } };

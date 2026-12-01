@@ -30,7 +30,9 @@ function unwrapSnapshot(payload: unknown): WorkspaceSnapshot | null {
   }
 
   const record = payload as Record<string, unknown>;
-  return ((record.Snapshot ?? record.snapshot) as WorkspaceSnapshot | undefined) ?? null;
+  const snapshot = (record.Snapshot ?? record.snapshot) as WorkspaceSnapshot | undefined;
+  const updatedAt = record.UpdatedAt ?? record.updatedAt;
+  return snapshot && typeof updatedAt === 'string' ? { ...snapshot, savedAt: updatedAt } : (snapshot ?? null);
 }
 
 export function readEditorQueryFromUrl(search: string = window.location.search): EditorQuery {

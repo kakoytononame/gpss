@@ -11,6 +11,7 @@ export interface StudioProject {
   Name: string;
   Description?: string | null;
   CreatedAt?: string | null;
+  UpdatedAt?: string | null;
   Models: StudioModel[];
   Libraries: TebLibrary[];
   ImportNotes: string[];
@@ -287,6 +288,23 @@ export interface GenerationMessage {
   Message: string;
   NodeId?: string | null;
   Teb?: string | null;
+  Source?: GenerationSource | null;
+  Line?: number | null;
+}
+
+export interface GenerationSource {
+  SchemePath: string[];
+  NodeId?: string | null;
+  LinkId?: string | null;
+  PortId?: number | null;
+  PortDirection?: 'input' | 'output' | null;
+  SourceLine?: number | null;
+  Operand?: string | null;
+}
+
+export interface GeneratedLineSource {
+  Line: number;
+  Sources: GenerationSource[];
 }
 
 export interface GeneratedNodeMetric {
@@ -303,4 +321,5 @@ export interface GenerationResult {
   GeneratedLines: number;
   Success: boolean;
   NodeMetrics?: GeneratedNodeMetric[];
+  LineSources?: GeneratedLineSource[];
 }

@@ -1,4 +1,4 @@
-import type { GenerationResult, StudioModel, StudioTebNode, TebScheme } from '../../../shared/types/project';
+import type { GenerationMessage, GenerationResult, StudioModel, StudioTebNode, TebScheme } from '../../../shared/types/project';
 import type { TebDocument, TebTestItem } from '../../../shared/types/teb';
 
 /** Group of tests about the whole model (generation and translation of the model text). */
@@ -32,6 +32,16 @@ function tebName(node: StudioTebNode): string {
 
 function scopedName(name: string, path: string[]): string {
   return JSON.stringify([path, name.trim().toLowerCase()]);
+}
+
+function belongsToNode(message: GenerationMessage, { node, path }: PlacedNode): boolean {
+  const { Source: source, NodeId: nodeId, Teb: header } = message;
+  if (!source) return nodeId ? nodeId === node.Id : Boolean(header && header === node.Header);
+  return (
+    (source.NodeId ?? nodeId) === node.Id &&
+    path.length === source.SchemePath.length &&
+    path.every((id, index) => id === source.SchemePath[index])
+  );
 }
 
 /**
@@ -86,16 +96,15 @@ export function projectTebTests(model: StudioModel, generation: GenerationResult
       content.push('У элементарного ТЭБа нет GPSS-модели.');
     }
 
-    // Translation errors of the generated text are attributed to the TEB by its header.
-    const translation = messages.filter((message) => !message.NodeId && message.Teb && message.Teb === node.Header && message.Severity === 'error');
+    const own = messages.filter((message) => belongsToNode(message, place));
+    const translation = own.filter((message) => !message.NodeId && message.Severity === 'error');
     content.push(...translation.map((message) => message.Message));
 
     const parameters = node.Parameters.filter(
       (parameter) => !parameter.NameInModel.trim() || ![parameter.Value, parameter.DefaultValue].some((value) => (value ?? '').trim() !== ''),
     ).map((parameter) => parameter.Header || parameter.NameInModel || `№${parameter.Id}`);
 
-    const own = messages.filter((message) => message.NodeId === node.Id);
-    const errors = own.filter((message) => message.Severity === 'error').map((message) => message.Message);
+    const errors = own.filter((message) => message.NodeId && message.Severity === 'error').map((message) => message.Message);
     const warnings = own.filter((message) => message.Severity === 'warning').map((message) => message.Message);
 
     return [
@@ -128,8 +137,7 @@ export function projectTebTests(model: StudioModel, generation: GenerationResult
     return tests;
   }
 
-  const known = new Set(placed.map(({ node }) => node.Header));
-  const unattributed = messages.filter((message) => message.Severity === 'error' && !message.NodeId && !(message.Teb && known.has(message.Teb)));
+  const unattributed = messages.filter((message) => message.Severity === 'error' && !message.NodeId && !placed.some((place) => belongsToNode(message, place)));
   const errorCount = messages.filter((message) => message.Severity === 'error').length;
   return [
     ...tests,

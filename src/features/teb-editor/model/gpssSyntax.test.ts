@@ -1,4 +1,4 @@
-import { collectNames, findDefinition, lineRange, tokenizeLine, wordAt } from './gpssSyntax';
+import { collectNames, findDefinition, lineRange, sourceRange, tokenizeLine, wordAt } from './gpssSyntax';
 
 const MODEL = [
   'Cash STORAGE 2',
@@ -45,5 +45,12 @@ describe('GPSS syntax', () => {
     expect(findDefinition(MODEL, 'Line')).toBeNull();
     expect(wordAt(MODEL, MODEL.indexOf(',Away') + 3)).toBe('Away');
     expect(lineRange(MODEL, 2)).toEqual([15, 35]);
+  });
+
+  it('finds the problem operand after auxiliary operators and expressions containing commas', () => {
+    const text = 'GENERATE 1\nBack TEST L (Max(1,2)), Q$Line,Exit ;wait\nSEIZE';
+    const field = sourceRange(text, 2, 'B');
+    expect(text.slice(...field)).toBe('Q$Line');
+    expect(sourceRange(text, 3, 'A')).toEqual([text.length, text.length]);
   });
 });

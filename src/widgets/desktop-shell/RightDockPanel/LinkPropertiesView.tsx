@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { sourceRange } from '../../../features/teb-editor/model/gpssSyntax';
 import { schemeAtPath } from '../../../features/teb-editor/model/projectScheme';
 import { useTebEditorStore } from '../../../features/teb-editor/store/useTebEditorStore';
+import { selectSchemeSourceIssue } from '../../../features/teb-editor/store/generationSources';
 import type { StudioTebPort } from '../../../shared/types/project';
+import { IconButton } from '../../../shared/ui/IconButton/IconButton';
 
 function portLabel(port: StudioTebPort, kind: 'Вход' | 'Выход'): string {
   const binding = port.Mode === 'Label' ? port.Label : port.Mode === 'FirstBlock' ? 'первый блок' : port.Mode === 'LastBlock' ? 'последний блок' : 'не указан';
@@ -17,6 +20,10 @@ export function LinkPropertiesView({ linkId }: LinkPropertiesViewProps) {
   const scheme = useTebEditorStore((state) => schemeAtPath(state.project?.Models[state.projectModelIndex], state.schemePath));
   const flushSchemeToProject = useTebEditorStore((state) => state.flushSchemeToProject);
   const updateProjectLink = useTebEditorStore((state) => state.updateProjectLink);
+  const issue = useTebEditorStore(selectSchemeSourceIssue);
+  const projectBusy = useTebEditorStore((state) => state.projectBusy);
+  const setCompactPanel = useTebEditorStore((state) => state.setCompactPanel);
+  const generateModelText = useTebEditorStore((state) => state.generateModelText);
   const link = scheme?.Links.find((item) => item.Id === linkId);
 
   // A connection drawn on the scheme exists in the project only after the scheme is written into it.
@@ -88,24 +95,52 @@ export function LinkPropertiesView({ linkId }: LinkPropertiesViewProps) {
       <LinkModelEditor
         key={`${linkId}:${link.GpssText ?? ''}`}
         initial={link.GpssText ?? ''}
+        sourceLine={issue?.source?.SourceLine ?? undefined}
+        operand={issue?.source?.Operand ?? undefined}
         onCommit={(text) => updateProjectLink(linkId, { GpssText: text.trim() ? text : null })}
       />
+      {issue ? (
+        <div className="scheme-source-controls">
+          <p className={issue.type === 'error' ? 'is-error' : ''}>{issue.description}</p>
+          <div className="scheme-source-controls__actions">
+            <IconButton
+              label="Перепроверить схему"
+              title="Сгенерировать и проверить модель ещё раз"
+              disabled={projectBusy}
+              onClick={() => {
+                setCompactPanel(null);
+                void generateModelText();
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 interface LinkModelEditorProps {
   initial: string;
+  sourceLine?: number;
+  operand?: string;
   onCommit: (text: string) => void;
 }
 
 /** Model text is edited locally and written to the project when the field loses focus. */
-function LinkModelEditor({ initial, onCommit }: LinkModelEditorProps) {
+function LinkModelEditor({ initial, sourceLine, operand, onCommit }: LinkModelEditorProps) {
   const [model, setModel] = useState(initial);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!sourceLine || !textarea.current) return;
+    textarea.current.focus();
+    textarea.current.setSelectionRange(...sourceRange(textarea.current.value, sourceLine, operand));
+  }, [sourceLine, operand]);
   return (
     <textarea
+      ref={textarea}
       className="link-properties__model"
       aria-label="Модель связи"
+      aria-describedby={sourceLine ? 'scheme-source-issue' : undefined}
       placeholder="GPSS операторы, выполняемые транзактом при переходе по связи"
       value={model}
       onChange={(event) => setModel(event.target.value)}

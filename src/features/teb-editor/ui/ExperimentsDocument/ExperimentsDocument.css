@@ -117,3 +117,13 @@
 .experiment-table .experiment-operand input[maxlength='1'] {
   width: 28px;
 }
+.experiment-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.experiment-progress progress {
+  width: min(170px, 100%);
+  accent-color: #1b71aa;
+}

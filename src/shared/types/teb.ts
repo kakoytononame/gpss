@@ -1,4 +1,5 @@
 import type { SimulationReport } from './simulation';
+import type { GenerationSource } from './project';
 
 export type EditorMode = 'class' | 'instance';
 export type TabId = 'general' | 'gpss-model' | 'gpss-objects' | 'inputs' | 'outputs' | 'parameters' | 'states';
@@ -158,6 +159,9 @@ export interface IssueItem {
   instance: string;
   documentId?: ActiveDocument;
   sourceNodeId?: string;
+  source?: GenerationSource;
+  generationModelIndex?: number;
+  line?: number;
 }
 
 export interface TebTestItem {
@@ -183,6 +187,7 @@ export interface OptionDefinition {
 }
 
 export interface WorkspaceSnapshot {
+  savedAt?: string;
   teb: TebDocument | null;
   mode: EditorMode;
   activeTab: TabId;

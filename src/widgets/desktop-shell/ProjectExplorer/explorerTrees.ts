@@ -216,6 +216,32 @@ export const LIBRARIES_TREE: TreeNode[] = [
   },
 ];
 
+export function buildResultsTree(savedResults: SimulationResultSummary[]): TreeNode {
+  const grouped = groupResults(savedResults);
+  return {
+    id: 'results-root',
+    label: 'Результаты моделирования',
+    icon: 'run',
+    iconAsset: resultsChartIcon,
+    documentId: 'results',
+    children: (['single', 'series'] as const).map((kind) => ({
+      id: `results-${kind}`,
+      label: RESULT_KIND_LABELS[kind],
+      icon: 'folder',
+      iconAsset: folderIcon,
+      documentId: 'results',
+      children: grouped[kind].map((result) => ({
+        id: `result-${result.Id}`,
+        label: result.Name,
+        icon: kind === 'single' ? 'table' : 'run',
+        iconAsset: kind === 'single' ? stdReportIcon : simulationIcon,
+        documentId: 'results',
+        resultId: result.Id,
+      })),
+    })),
+  };
+}
+
 export const PROJECT_TREE: TreeNode[] = [
   {
     id: 'project-home',
@@ -348,30 +374,6 @@ export function buildProjectTree(project: StudioProject, modelIndex: number, has
     };
   });
 
-  const grouped = groupResults(savedResults);
-  const resultsRoot: TreeNode = {
-    id: 'results-root',
-    label: 'Результаты моделирования',
-    icon: 'run',
-    iconAsset: resultsChartIcon,
-    documentId: 'results',
-    children: (['single', 'series'] as const).map((kind) => ({
-      id: `results-${kind}`,
-      label: RESULT_KIND_LABELS[kind],
-      icon: 'folder',
-      iconAsset: folderIcon,
-      documentId: 'results' as const,
-      children: grouped[kind].map((result) => ({
-        id: `result-${result.Id}`,
-        label: result.Name,
-        icon: kind === 'single' ? 'table' : 'run',
-        iconAsset: kind === 'single' ? stdReportIcon : simulationIcon,
-        documentId: 'results' as const,
-        resultId: result.Id,
-      })),
-    })),
-  };
-
   return [
     {
       id: 'project-home',
@@ -381,7 +383,7 @@ export function buildProjectTree(project: StudioProject, modelIndex: number, has
       children: [
         { id: 'models-root', label: 'Модели', icon: 'model', iconAsset: projectModelsIcon, children: [...models, ...results] },
         ...(forms.length > 0 ? [{ id: 'forms-root', label: 'Формы', icon: 'form', iconAsset: formCollectionIcon, children: forms }] : []),
-        resultsRoot,
+        buildResultsTree(savedResults),
         { id: 'final-report', label: 'Итоговый отчёт', icon: 'table', iconAsset: stdReportIcon, documentId: 'final-report' },
         {
           id: 'libraries-root',

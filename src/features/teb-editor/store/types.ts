@@ -22,15 +22,17 @@ import type {
   TebParameter,
   TebTestItem,
 } from '../../../shared/types/teb';
-import type { GenerationResult, ProjectSummary, ReportFragment, StudioProject, StudioTebLink, StudioTebNode } from '../../../shared/types/project';
+import type { GenerationResult, GenerationSource, ProjectSummary, ReportFragment, StudioProject, StudioTebLink, StudioTebNode } from '../../../shared/types/project';
 import type { ExperimentResult } from '../../../shared/types/experiment';
-import type { SimulationResultDetail, SimulationResultSummary } from '../../../shared/types/result';
+import type { ResultInputValue, SeriesResultPayload, SimulationResultDetail, SimulationResultSummary, SingleResultPayload } from '../../../shared/types/result';
 import type { SimulationReport, TransactionState } from '../../../shared/types/simulation';
 import type { SimulationMonitoring } from '../../../shared/api/simulationApi';
 import type { LibraryDropPayload } from '../../../shared/lib/libraryDrag';
 import type { ExperimentPlan } from '../model/experimentPlan';
+import type { CanvasDraft, ProjectDraft } from '../model/projectDrafts';
 import type { ReportFragmentDraft } from '../model/finalReport';
 import type { LibraryTypeOptions } from '../model/tebLibraries';
+import type { SchemePortAddress } from '../model/schemeGraph';
 
 type Updater<T> = T | ((current: T) => T);
 
@@ -44,6 +46,7 @@ export interface SyncActions {
 }
 
 export interface WorkspaceLayoutState {
+  compactPanel: 'explorer' | 'properties' | null;
   schemeMetricsVisible: boolean;
   activeDocument: ActiveDocument | null;
   openDocuments: ActiveDocument[];
@@ -60,6 +63,7 @@ export interface WorkspaceLayoutState {
 }
 
 export interface WorkspaceLayoutActions {
+  setCompactPanel: (panel: WorkspaceLayoutState['compactPanel']) => void;
   setSchemeMetricsVisible: (visible: boolean) => void;
   activateDocument: (documentId: ActiveDocument) => void;
   closeDocument: (documentId: ActiveDocument) => void;
@@ -68,7 +72,7 @@ export interface WorkspaceLayoutActions {
   toggleExplorer: () => void;
   showExplorer: () => void;
   toggleRightPanel: () => void;
-  openRightPanel: (tab?: RightPanelTab) => void;
+  openRightPanel: (tab?: RightPanelTab, revealCompact?: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   toggleIssuesPanel: () => void;
   openIssuesPanel: () => void;
@@ -157,6 +161,7 @@ export interface SimulationSliceState {
   modelState: ModelState | null;
   /** Indicators collected over model time by new sessions (set by a form run). */
   simulationMonitoring: SimulationMonitoring | null;
+  simulationFormInputs: { ModelText: string; FormName: string; Inputs: ResultInputValue[] } | null;
   /** Termination count of START for models without a START statement. */
   simulationStartCount: number;
 }
@@ -191,6 +196,7 @@ export interface SchemeSliceState {
   schemeNodes: SchemeNode[];
   schemeLinks: SchemeLink[];
   schemeSelection: SchemeSelection;
+  schemeFocus: SchemeSelection;
   linkInsertionHistory: LinkInsertion[];
 }
 
@@ -206,6 +212,8 @@ export interface SchemeSliceActions {
   setSchemeNodes: (updater: Updater<SchemeNode[]>, message?: string) => void;
   setSchemeLinks: (updater: Updater<SchemeLink[]>, message?: string) => void;
   setSchemeSelection: (selection: SchemeSelection) => void;
+  connectSchemePorts: (output: SchemePortAddress, input: SchemePortAddress) => boolean;
+  duplicateSchemeNodes: (ids: string[]) => string[];
   getLinkInsertionError: (linkId: string, payload?: LibraryDropPayload) => string | null;
   canInsertBlockIntoLink: (linkId: string, payload: LibraryDropPayload) => boolean;
   insertBlockIntoLink: (linkId: string, payload: LibraryDropPayload, position: { x: number; y: number }, duration?: number, operands?: string) => void;
@@ -256,6 +264,8 @@ export interface ProjectTebAddress {
 }
 
 export interface ProjectSliceState {
+  pendingProjectDraft: ProjectDraft | null;
+  pendingCanvasDraft: CanvasDraft | null;
   projects: ProjectSummary[];
   projectsLoading: boolean;
   /** Simulation project open in the workspace (GPSS Studio format). */
@@ -267,6 +277,9 @@ export interface ProjectSliceState {
   projectDirty: boolean;
   projectBusy: boolean;
   generation: GenerationResult | null;
+  generationIssueId: string | null;
+  modelTextTarget: { line: number; operand?: string } | null;
+  modelTextSourceReturn: { source: GenerationSource; line: number } | null;
   generatedSchemeKey: string | null;
   /** Project TEB shown in the TEB editor. */
   editingNode: ProjectTebAddress | null;
@@ -275,6 +288,7 @@ export interface ProjectSliceState {
 }
 
 export interface ProjectSliceActions {
+  resolveProjectDraft: (restore: boolean) => void;
   setProjectLibraries: (libraries: StudioProject['Libraries']) => void;
   insertProjectLibraryBlock: (libraryId: string, classId: string, position: { x: number; y: number }) => SchemeNode | undefined;
   loadProjects: () => Promise<void>;
@@ -290,6 +304,7 @@ export interface ProjectSliceActions {
   enterComposite: (nodeId: string) => void;
   /** Goes up the composite hierarchy to the given depth (0 = root scheme). */
   leaveToSchemeLevel: (depth: number) => void;
+  focusSchemeObject: (modelIndex: number, path: string[], selection: NonNullable<SchemeSelection>) => void;
   /** Double click on a scheme node: enters a composite TEB or opens the TEB editor. */
   openSchemeNode: (nodeId: string) => void;
   /** Writes the edits of the structural scheme document into the project document. */
@@ -299,6 +314,9 @@ export interface ProjectSliceActions {
   applyTebToProject: (message: string) => void;
   setProjectLibraryParameterValue: (nodeId: string, parameterId: number, value: string) => void;
   generateModelText: () => Promise<void>;
+  showModelTextLine: (line: number, operand?: string) => void;
+  showGeneratedLineSource: (line: number, source: GenerationSource) => void;
+  focusGenerationIssue: (issue: IssueItem) => void;
   /** Changes a connection of the current scheme level (ports, priority, probability, model). */
   updateProjectLink: (linkId: string, patch: Partial<Omit<StudioTebLink, 'Id' | 'FromNodeId' | 'ToNodeId'>>) => void;
 }
@@ -307,6 +325,8 @@ export interface ExperimentSliceState {
   experimentPlan: ExperimentPlan;
   experimentResult: ExperimentResult | null;
   experimentBusy: boolean;
+  experimentProgress: { completed: number; total: number } | null;
+  experimentCancellation: AbortController | null;
 }
 
 export interface LibraryTypeSliceActions {
@@ -319,6 +339,7 @@ export interface ExperimentSliceActions {
   /** Proposes factors (INITIAL X$, STORAGE, EQU) and indicators (FR$, QT$, SR$) from the model text. */
   suggestExperimentPlan: () => void;
   runExperiment: () => Promise<void>;
+  cancelExperiment: () => void;
   exportExperiment: () => void;
 }
 
@@ -349,19 +370,26 @@ export interface ResultSliceState {
   /** Result shown by the "Результаты моделирования" document. */
   selectedResult: SimulationResultDetail | null;
   resultsBusy: boolean;
+  resultsError: string | null;
+  comparisonResult: SimulationResultDetail | null;
+  comparisonBusy: boolean;
+  comparisonError: string | null;
+  lastSimulationRun: { projectId: string | null; modelIndex: number; sessionId: string | null; payload: SingleResultPayload } | null;
+  lastExperimentRun: { projectId: string | null; modelIndex: number; payload: SeriesResultPayload } | null;
 }
 
 export interface ResultSliceActions {
   loadResults: () => Promise<void>;
   /** Loads a result and shows it in the "Результаты моделирования" document. */
   openResult: (id: string) => Promise<void>;
+  compareResult: (id: string | null) => Promise<void>;
   /**
    * Saves the last run as a single experiment (with the form's input data when the run used a form).
    * `auto` keeps the run's status message and appends the save notice to it.
    */
   saveSimulationResult: (options?: { auto?: boolean }) => Promise<void>;
   /** Saves the last series of experiments with its plan. */
-  saveExperimentResult: (options?: { auto?: boolean }) => Promise<void>;
+  saveExperimentResult: (options?: { auto?: boolean; snapshot?: NonNullable<ResultSliceState['lastExperimentRun']> }) => Promise<void>;
   renameResult: (id: string, name: string) => Promise<void>;
   deleteResult: (id: string) => Promise<void>;
 }

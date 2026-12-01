@@ -94,8 +94,9 @@ public sealed class StudioProjectService
         project.Id = id.ToString();
         entity.Name = project.Name;
         entity.Description = project.Description;
-        entity.Document = JsonSerializer.Serialize(project, DocumentOptions);
         entity.UpdatedAt = DateTimeOffset.UtcNow;
+        project.UpdatedAt = entity.UpdatedAt;
+        entity.Document = JsonSerializer.Serialize(project, DocumentOptions);
         await _db.SaveChangesAsync(cancellationToken);
         return project;
     }
@@ -135,6 +136,7 @@ public sealed class StudioProjectService
         }
 
         project.Id = id.ToString();
+        project.UpdatedAt = now;
         _db.StudioProjects.Add(new StudioProjectEntity
         {
             Id = id,
@@ -152,6 +154,10 @@ public sealed class StudioProjectService
         await _db.StudioProjects.FirstOrDefaultAsync(project => project.Id == id, cancellationToken)
         ?? throw new NotFoundException($"Проект {id} не найден.");
 
-    private static StudioProject Deserialize(StudioProjectEntity entity) =>
-        JsonSerializer.Deserialize<StudioProject>(entity.Document, DocumentOptions) ?? new StudioProject { Id = entity.Id.ToString(), Name = entity.Name };
+    private static StudioProject Deserialize(StudioProjectEntity entity)
+    {
+        var project = JsonSerializer.Deserialize<StudioProject>(entity.Document, DocumentOptions) ?? new StudioProject { Id = entity.Id.ToString(), Name = entity.Name };
+        project.UpdatedAt = entity.UpdatedAt;
+        return project;
+    }
 }

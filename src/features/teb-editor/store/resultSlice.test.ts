@@ -36,8 +36,8 @@ function resultsBackend() {
       return { status: 200, body: [1, 0.5] };
     }
 
-    if (request.url.endsWith('/studio/experiments')) {
-      return { status: 200, body: EXPERIMENT };
+    if (request.url.endsWith('/studio/experiments/jobs')) {
+      return { status: 202, body: { Id: 'job-1', Finished: true, Completed: 4, Total: 4, Result: EXPERIMENT } };
     }
 
     return undefined;
@@ -108,6 +108,69 @@ describe('simulation results', () => {
     expect(store().syncMessage).toMatch(/^Серия выполнена.*сохранён\.$/);
   });
 
+  it('saves the original series and leaves the newly opened project intact', async () => {
+    const backend = mockBackend(({ url }) => {
+      if (url === `${PROJECTS}/project-1` || url === `${PROJECTS}/project-2`) {
+        return { status: 200, body: { ...studioProjectWithForm(), Id: url.endsWith('1') ? 'project-1' : 'project-2' } };
+      }
+      if (url.endsWith('/experiments/jobs')) {
+        return { status: 202, body: { Id: 'switch-job', Finished: false, Completed: 0, Total: 4 } };
+      }
+      if (url.endsWith('/experiments/jobs/switch-job')) {
+        return { status: 200, body: { Id: 'switch-job', Finished: true, Completed: 4, Total: 4, Result: EXPERIMENT } };
+      }
+      return undefined;
+    });
+    await store().openProject('project-1');
+    const source = store().modelText;
+    store().setExperimentPlan(() => ({
+      indicators: [{ expression: 'QA$Q', label: '' }],
+      replications: 4,
+      objective: 0,
+    }));
+
+    const running = store().runExperiment();
+    await store().openProject('project-2');
+    store().setModelText('  GENERATE 999');
+    store().setExperimentPlan(() => ({ replications: 9, objective: -1 }));
+    await running;
+
+    expect(created(backend)).toMatchObject([
+      { ProjectId: 'project-1', Payload: { ModelText: source, Replications: 4, ObjectiveIndicator: 0, Result: EXPERIMENT } },
+    ]);
+    expect(store().project?.Id).toBe('project-2');
+    expect(store().experimentResult).toBeNull();
+    expect(store().lastExperimentRun).toBeNull();
+    expect(store().simulationResults).toEqual([]);
+    expect(store().syncMessage).not.toContain('Серия выполнена');
+  });
+
+  it('ignores a saved result that arrives after another project is opened', async () => {
+    const backend = mockBackend(({ url }) => {
+      if (url === `${PROJECTS}/project-1` || url === `${PROJECTS}/project-2`) {
+        return { status: 200, body: { ...studioProjectWithForm(), Id: url.endsWith('1') ? 'project-1' : 'project-2' } };
+      }
+      return undefined;
+    });
+    await store().openProject('project-1');
+    let respond!: (value: Response) => void;
+    backend.fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve;
+        }),
+    );
+    const opening = store().openResult('delayed-run');
+    await store().openProject('project-2');
+    respond(new Response(JSON.stringify({ Id: 'delayed-run', ProjectId: 'project-1', Kind: 'single', Name: 'Прогон проекта 1' })));
+    await opening;
+
+    expect(store().project?.Id).toBe('project-2');
+    expect(store().selectedResult).toBeNull();
+    expect(store().activeDocument).not.toBe('results');
+    expect(store().resultsError).toBeNull();
+  });
+
   it('opens, renames and deletes a saved result', async () => {
     resultsBackend();
     await store().openProject('project-1');
@@ -141,19 +204,27 @@ describe('simulation results', () => {
 
   it('saves a run without a form on request and replaces the status message', async () => {
     const backend = mockBackend();
-    withReport();
+    const modelText = '  GENERATE 10\n  TERMINATE 1';
+    store().setModelText(modelText);
+    await store().startSimulation();
+    store().setModelText('  GENERATE 99\n  TERMINATE 1');
     store().setStatusMessage('Открыт документ: результаты моделирования.', 'saved');
 
     await store().saveSimulationResult();
 
     const [saved] = created(backend);
-    expect(saved).toMatchObject({ ProjectId: null, Kind: 'single', Payload: { FormName: null, Inputs: [], StartCount: null } });
+    expect(saved).toMatchObject({
+      ProjectId: null,
+      Kind: 'single',
+      Payload: { ModelText: modelText, FormName: null, Inputs: [], StartCount: null },
+    });
     expect(store().syncMessage).toMatch(/^Результат «Эксперимент от .*» сохранён\.$/);
   });
 
   it('reports a failed save without losing the run', async () => {
     mockBackend((request) => (request.url === RESULTS && request.method === 'POST' ? { status: 500, body: { detail: 'Нет связи с базой' } } : undefined));
-    withReport();
+    store().setModelText('  GENERATE 10\n  TERMINATE 1');
+    await store().startSimulation();
 
     await store().saveSimulationResult();
 
@@ -161,8 +232,36 @@ describe('simulation results', () => {
     expect(store().syncMessage).toContain('Результат моделирования не сохранён');
     expect(store().simulationReport).not.toBeNull();
   });
-});
 
-function withReport() {
-  resetStore({ simulationReport: simulationResult().Report, modelText: '  GENERATE 10\n  TERMINATE 1' });
-}
+  it('saves the diagnostic and source of a failed run without attaching the previous report', async () => {
+    const modelText = '  UNKNOWN 123';
+    const backend = mockBackend((request) =>
+      request.url.endsWith('/simulation/sessions') && JSON.stringify(request.body).includes('UNKNOWN')
+        ? {
+            status: 200,
+            body: simulationResult({
+              SessionId: null,
+              Success: false,
+              State: 'error',
+              Report: null,
+              Errors: [{ Line: 1, Message: 'Неизвестный блок' }],
+              Journal: ['Ошибка трансляции'],
+            }),
+          }
+        : undefined,
+    );
+    store().setModelText('  GENERATE 10\n  TERMINATE 1');
+    await store().startSimulation();
+    store().setModelText(modelText);
+    await store().startSimulation();
+    await store().saveSimulationResult();
+
+    expect(created(backend)[0]).toMatchObject({
+      Payload: {
+        ModelText: modelText,
+        Report: null,
+        Run: { State: 'error', Errors: [{ Line: 1, Message: 'Неизвестный блок' }], Journal: ['Ошибка трансляции'] },
+      },
+    });
+  });
+});

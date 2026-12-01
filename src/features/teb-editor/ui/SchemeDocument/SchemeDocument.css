@@ -1,17 +1,31 @@
 .scheme-workspace {
-  min-height: 560px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   border: 1px solid #9eb4cc;
   background: #fff;
 }
 
 .scheme-canvas {
   position: relative;
-  min-height: 560px;
+  flex: 1;
+  min-height: 0;
   background: #ffffff;
   overflow: auto;
   touch-action: none;
+}
+
+.scheme-canvas-frame {
+  display: flex;
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 280px;
+}
+
+.scheme-stage {
+  width: max-content;
 }
 
 .scheme-surface {
@@ -86,7 +100,7 @@
   background: #80c7ee;
   box-shadow: 5px 5px 8px rgba(80, 80, 80, 0.28);
   color: #263947;
-  overflow: hidden;
+  overflow: visible;
   overflow-wrap: break-word;
   text-align: center;
   font-size: 17px;
@@ -103,8 +117,19 @@
   max-width: 100%;
   max-height: 100%;
   display: block;
+  overflow: hidden;
   overflow-wrap: anywhere;
   pointer-events: none;
+}
+
+.scheme-node__control {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  column-gap: inherit;
 }
 
 .scheme-node--with-icon {
@@ -132,9 +157,23 @@
   outline-offset: 2px;
 }
 
+.scheme-node:has(.scheme-node__control:focus-visible) {
+  outline: 2px solid #185b98;
+  outline-offset: 3px;
+}
+
 .scheme-node.is-connection-target {
   outline: 3px solid #67a4ff;
   outline-offset: 3px;
+}
+
+.scheme-node.is-source-issue {
+  outline: 3px solid #a72533;
+  outline-offset: 3px;
+}
+
+.scheme-link-control.is-source-issue .scheme-link {
+  stroke: #a72533;
 }
 
 .scheme-node__ports {
@@ -148,6 +187,7 @@
   position: absolute;
   width: 16px;
   height: 16px;
+  padding: 0;
   border: 3px solid #3f9fcd;
   border-radius: 50%;
   background: #edf8ff;
@@ -156,29 +196,45 @@
   cursor: crosshair;
 }
 
-.scheme-node-port:hover {
+.scheme-node-port--input {
+  border-color: #29795c;
+}
+
+.scheme-node-port[aria-disabled='true'] {
+  border-color: #687485;
+  background: #e2e8ef;
+  cursor: not-allowed;
+}
+
+.scheme-node-port.is-source-issue {
+  border-color: #a72533;
+  background: #ffe4e6;
+}
+
+.scheme-node-port:hover:not([aria-disabled='true']),
+.scheme-node-port:focus-visible {
   border-color: #f4a000;
   background: #fff6d7;
 }
 
 .scheme-node-port--top {
-  top: -10px;
-  left: calc(50% - 8px);
+  top: 0;
+  transform: translate(-50%, -50%);
 }
 
 .scheme-node-port--right {
-  top: calc(50% - 8px);
-  right: -10px;
+  right: 0;
+  transform: translate(50%, -50%);
 }
 
 .scheme-node-port--bottom {
-  bottom: -10px;
-  left: calc(50% - 8px);
+  bottom: 0;
+  transform: translate(-50%, 50%);
 }
 
 .scheme-node-port--left {
-  top: calc(50% - 8px);
-  left: -10px;
+  left: 0;
+  transform: translate(-50%, -50%);
 }
 
 .scheme-node--data {
@@ -217,27 +273,6 @@
   background: rgba(255, 255, 255, 0.94);
   color: var(--text-soft);
   overflow-wrap: break-word;
-}
-
-.scheme-connection-tooltip {
-  position: absolute;
-  z-index: 8;
-  min-width: 250px;
-  max-width: 420px;
-  display: grid;
-  gap: 7px;
-  padding: 12px 14px;
-  border: 1px solid #777;
-  background: #fff;
-  color: #222;
-  box-shadow: 3px 4px 8px rgba(0, 0, 0, 0.18);
-  pointer-events: none;
-}
-
-.scheme-connection-tooltip strong,
-.scheme-connection-tooltip span {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .scheme-tests__row--passed {
@@ -315,17 +350,7 @@
   place-items: center;
 }
 
-@media (max-width: 1040px) {
-  .scheme-workspace {
-    grid-template-columns: 1fr;
-  }
-}
 @media (max-width: 860px) {
-  .scheme-canvas {
-    min-height: 720px;
-    overflow: auto;
-  }
-
   .scheme-link {
     stroke-width: 4;
   }
@@ -403,8 +428,6 @@
 }
 
 .scheme-canvas {
-  height: calc(100vh - 330px);
-  min-height: 460px;
   cursor: grab;
   background: #fbfcfe;
 }
@@ -413,9 +436,10 @@
   cursor: grabbing;
 }
 
-.scheme-surface--grid {
+.scheme-stage--grid {
   background-image: radial-gradient(circle, #c9d6e3 1px, transparent 1.2px);
   background-position: 0 0;
+  background-origin: content-box;
 }
 
 .scheme-link {
@@ -550,8 +574,122 @@
   font-size: 0.8rem;
 }
 
-.scheme-workspace:has(.scheme-metrics-info) {
-  grid-template-rows: auto 1fr;
+.scheme-graph-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.scheme-graph-tools button[aria-expanded='true'],
+.scheme-graph-tools button[aria-pressed='true'] {
+  border-color: #527fa7;
+  background: #dcebfa;
+}
+
+.scheme-graph-panel {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #f0f6fb;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.scheme-route-panel,
+.scheme-port-panel {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px;
+}
+
+.scheme-port-panel {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.scheme-port-panel__side {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.scheme-graph-panel input,
+.scheme-graph-panel select {
+  width: min(100%, 28rem);
+  padding: 4px 6px;
+  font: inherit;
+}
+
+.scheme-graph-panel p {
+  margin: 0;
+}
+
+.scheme-graph-list {
+  display: grid;
+  gap: 3px;
+  max-height: 9rem;
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 2px;
+}
+
+.scheme-graph-list button {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 6px;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.scheme-graph-list button:hover:not([aria-disabled='true']),
+.scheme-graph-list button[aria-pressed='true'] {
+  border-color: #527fa7;
+  background: #e3eef9;
+}
+
+.scheme-graph-list button[aria-disabled='true'] {
+  color: #495665;
+  background: #e7edf3;
+  cursor: not-allowed;
+}
+
+.scheme-graph-list button span {
+  color: #4a5967;
+  font-size: 0.75rem;
+}
+
+@media (max-width: 520px) {
+  .scheme-canvas-frame {
+    min-height: 200px;
+  }
+
+  .scheme-canvas-frame .scheme-toolbar {
+    right: 6px;
+    bottom: 6px;
+    max-width: calc(100% - 12px);
+    flex-wrap: wrap;
+  }
+
+  .scheme-canvas-frame .scheme-minimap {
+    left: 6px;
+    bottom: 46px;
+    width: 88px;
+    height: 45px;
+  }
+
+  .scheme-canvas-frame .scheme-hint {
+    display: none;
+  }
 }
 
 .scheme-workspace:has(.scheme-metrics-info) .scheme-hint {

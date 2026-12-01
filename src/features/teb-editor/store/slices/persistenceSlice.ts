@@ -1,5 +1,6 @@
 import type { StateCreator } from 'zustand';
 import { readWorkspaceSnapshot, writeWorkspaceSnapshot } from '../../../../shared/lib/storage';
+import { removeDraft } from '../../model/projectDrafts';
 import { DEFAULT_OPEN_DOCUMENTS } from '../../model/documents';
 import { createHistory, getApi, safeTabForDocument, snapshotFromState, stateFromWorkspaceSnapshot, syncFailureMessage } from '../helpers';
 import { resetSimulationContext } from '../schemeReport';
@@ -30,12 +31,15 @@ export const createPersistenceSlice: StateCreator<TebEditorStore, [], [], Persis
 
   async saveWorkspaceSnapshot() {
     const state = get();
-    const snapshot = snapshotFromState(state);
+    const snapshot = { ...snapshotFromState(state), savedAt: new Date().toISOString() };
     writeWorkspaceSnapshot(snapshot);
     set({ syncStatus: 'syncing', syncMessage: 'Снимок рабочей области сохраняется в базе данных...' });
 
     try {
       await getApi(state).saveWorkspaceSnapshot(snapshot);
+      if (!state.project && !get().project && get().schemeNodes === state.schemeNodes && get().schemeLinks === state.schemeLinks) {
+        removeDraft(state.apiBaseUrl, '@canvas');
+      }
       set({ syncStatus: 'saved', syncMessage: 'Снимок рабочей области сохранен в базе данных.' });
     } catch (error) {
       set({ syncStatus: 'offline', syncMessage: syncFailureMessage(error) });

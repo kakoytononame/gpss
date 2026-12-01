@@ -1,15 +1,19 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { svgToPngDataUrl } from '../../../../shared/lib/chartImage';
+import { downloadTextFile } from '../../../../shared/lib/utils';
 import type { SeriesResultPayload, SimulationResultDetail, SimulationResultKind, SingleResultPayload } from '../../../../shared/types/result';
 import type { SimulationReport } from '../../../../shared/types/simulation';
 import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
 import { FACTOR_KIND_LABELS } from '../../model/experimentPlan';
+import { randomDefaults } from '../../model/compareSimulationResults';
 import { fragmentsFromElement } from '../../model/finalReport';
-import { formatResultDate, groupResults, RESULT_KIND_LABELS } from '../../model/simulationResults';
+import { formatResultDate, groupResults, reproductionBundle, RESULT_KIND_LABELS } from '../../model/simulationResults';
+import { belongsToCurrentModel } from '../../store/runSnapshot';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { ExperimentResultChart, ExperimentResultTable } from '../ExperimentsDocument/ExperimentResultView';
 import { ChartCard, StepSeriesChart } from '../SimulationChartsDocument/ChartCards';
 import { formatNumber } from '../SimulationChartsDocument/chartTheme';
+import { ResultComparison } from './ResultComparison';
 import '../BaseDocument/BaseDocument.css';
 import '../ExperimentsDocument/ExperimentsDocument.css';
 import '../SimulationChartsDocument/SimulationChartsDocument.css';
@@ -109,6 +113,39 @@ function DynamicsView({ report }: { report: SimulationReport }) {
   );
 }
 
+function RunDiagnostics({ payload }: { payload: SingleResultPayload }) {
+  const { Run: run } = payload;
+  if (!run) return <p className="results-empty">Диагностика этого прогона не сохранялась.</p>;
+  const random = run.RunSettings?.Random;
+  return (
+    <>
+      <InfoTable
+        rows={[
+          ['Исход прогона', { idle: 'Готов к запуску', completed: 'Завершён', paused: 'Приостановлен', error: 'Ошибка' }[run.State]],
+          ['Число завершений (START)', run.RunSettings?.StartCounts.join(', ') || '—'],
+          ['Время выполнения', run.RunSettings ? `${formatNumber(run.RunSettings.ElapsedSeconds, 4)} с` : 'Нет данных'],
+          ['Случайные числа', random ? randomDefaults(random) : 'Нет данных'],
+          ...(random?.Streams.map(
+            (seed) => [`RN${seed.Stream}`, `${seed.Seed} (${seed.Source === 'default' ? 'по умолчанию' : seed.Source})`] as [string, ReactNode],
+          ) ?? []),
+        ]}
+      />
+      {run.Errors.length > 0 && (
+        <ul>
+          {run.Errors.map((error, index) => (
+            <li key={index}>
+              Строка {error.Line}. {error.Message}
+            </li>
+          ))}
+        </ul>
+      )}
+      {run.RuntimeError && <p>{run.RuntimeError}</p>}
+      {run.StopReason && <p>{run.StopReason}</p>}
+      {run.Journal.length > 0 && <pre className="results-model-text">{run.Journal.join('\n')}</pre>}
+    </>
+  );
+}
+
 function SeriesChartsView({ payload }: { payload: SeriesResultPayload }) {
   const { Result: result } = payload;
   if (result.Points.length < 2) {
@@ -137,9 +174,9 @@ const SINGLE_TABS: Array<ResultTab<SingleResultPayload>> = [
           ['Модель', payload.ModelName],
           ['Форма', payload.FormName ?? '—'],
           ['Сохранён', formatResultDate(result.CreatedAt)],
-          ['Модельное время', `${formatNumber(payload.Report.StartTime)} – ${formatNumber(payload.Report.EndTime)}`],
+          ['Модельное время', payload.Report ? `${formatNumber(payload.Report.StartTime)} – ${formatNumber(payload.Report.EndTime)}` : 'Нет данных'],
           ...(payload.StartCount === null ? [] : [['Число завершений (START) по форме', payload.StartCount] as [string, ReactNode]]),
-          ['Показателей динамики', payload.Report.Charts.TimeSeries.filter((item) => item.Kind === 'monitor').length],
+          ['Показателей динамики', payload.Report?.Charts.TimeSeries.filter((item) => item.Kind === 'monitor').length ?? 'Нет данных'],
         ]}
       />
     ),
@@ -174,8 +211,17 @@ const SINGLE_TABS: Array<ResultTab<SingleResultPayload>> = [
         </table>
       ),
   },
-  { id: 'dynamics', label: 'Динамика показателей', render: (payload) => <DynamicsView report={payload.Report} /> },
-  { id: 'report', label: 'Стандартный отчёт', render: (payload) => <ReportView report={payload.Report} /> },
+  {
+    id: 'dynamics',
+    label: 'Динамика показателей',
+    render: (payload) => (payload.Report ? <DynamicsView report={payload.Report} /> : <p className="results-empty">Динамика показателей недоступна.</p>),
+  },
+  {
+    id: 'report',
+    label: 'Стандартный отчёт',
+    render: (payload) => (payload.Report ? <ReportView report={payload.Report} /> : <p className="results-empty">Отчёт недоступен.</p>),
+  },
+  { id: 'diagnostics', label: 'Диагностика', render: (payload) => <RunDiagnostics payload={payload} /> },
 ];
 
 const SERIES_TABS: Array<ResultTab<SeriesResultPayload>> = [
@@ -316,11 +362,13 @@ function ResultTabs<T>({ tabs, payload, result }: { tabs: Array<ResultTab<T>>; p
 }
 
 function ResultView({ result }: { result: SimulationResultDetail }) {
+  const results = useTebEditorStore((state) => state.simulationResults);
+  const compareTab = { id: 'comparison', label: 'Сравнение', render: () => <ResultComparison result={result} options={results} /> };
   // Keyed by id so that the tabs start from "Общая информация" for every opened result.
   return result.Kind === 'single' ? (
-    <ResultTabs key={result.Id} tabs={SINGLE_TABS} payload={result.Payload} result={result} />
+    <ResultTabs key={result.Id} tabs={[...SINGLE_TABS, compareTab]} payload={result.Payload} result={result} />
   ) : (
-    <ResultTabs key={result.Id} tabs={SERIES_TABS} payload={result.Payload} result={result} />
+    <ResultTabs key={result.Id} tabs={[...SERIES_TABS, compareTab]} payload={result.Payload} result={result} />
   );
 }
 
@@ -329,8 +377,9 @@ export function ResultsDocument() {
   const results = useTebEditorStore((state) => state.simulationResults);
   const selected = useTebEditorStore((state) => state.selectedResult);
   const busy = useTebEditorStore((state) => state.resultsBusy);
-  const hasReport = useTebEditorStore((state) => state.simulationReport !== null);
-  const hasSeries = useTebEditorStore((state) => state.experimentResult !== null);
+  const error = useTebEditorStore((state) => state.resultsError);
+  const hasRun = useTebEditorStore((state) => !state.simulationBusy && belongsToCurrentModel(state, state.lastSimulationRun));
+  const hasSeries = useTebEditorStore((state) => !state.experimentBusy && belongsToCurrentModel(state, state.lastExperimentRun));
   const projectName = useTebEditorStore((state) => state.project?.Name ?? null);
   const openResult = useTebEditorStore((state) => state.openResult);
   const saveSimulationResult = useTebEditorStore((state) => state.saveSimulationResult);
@@ -356,7 +405,7 @@ export function ResultsDocument() {
           <IconButton
             label="Сохранить прогон"
             title="Сохранить последний прогон модели как одиночный эксперимент"
-            disabled={!hasReport}
+            disabled={!hasRun}
             onClick={() => void saveSimulationResult()}
           />
           <IconButton
@@ -378,7 +427,7 @@ export function ResultsDocument() {
               </h3>
               {grouped[kind].length === 0 ? (
                 <p className="results-empty">
-                  {kind === 'single' ? 'Сохраняются после моделирования по форме.' : 'Сохраняются после выполнения серии в «Экспериментах».'}
+                  {kind === 'single' ? 'После запуска модели нажмите «Сохранить прогон».' : 'Сохраняются после выполнения серии в «Экспериментах».'}
                 </p>
               ) : (
                 <ul>
@@ -436,14 +485,27 @@ export function ResultsDocument() {
         </nav>
 
         <div className="results-detail">
+          {busy && <p role="status">Загрузка сохранённого результата…</p>}
+          {error && <p role="alert">{error}</p>}
           {selected ? (
             <>
-              <h3 className="results-detail__title">{selected.Name}</h3>
+              <div className="results-detail__header">
+                <h3 className="results-detail__title">{selected.Name}</h3>
+                <IconButton
+                  label="Экспорт прогона"
+                  title="Скачать JSON с данными выбранного прогона"
+                  disabled={busy}
+                  onClick={() =>
+                    downloadTextFile(`прогон-${selected.Id}.json`, JSON.stringify(reproductionBundle(selected), null, 2), 'application/json;charset=utf-8')
+                  }
+                />
+              </div>
+              {reproductionBundle(selected).Replay === null && <p className="results-empty">В этой записи доступны только ранее сохранённые данные прогона.</p>}
               <ResultView result={selected} />
             </>
-          ) : (
+          ) : !busy && !error ? (
             <p className="results-empty">Выберите результат в дереве слева.</p>
-          )}
+          ) : null}
         </div>
       </div>
     </section>

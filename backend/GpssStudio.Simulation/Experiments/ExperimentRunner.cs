@@ -63,7 +63,12 @@ public sealed class ExperimentRequest
     public bool Maximize { get; init; }
 }
 
-public sealed record ExperimentRun(int Point, int Replication, IReadOnlyList<double> Factors, IReadOnlyList<double?> Indicators, double Clock, string? Error);
+public sealed record ExperimentRun(int Point, int Replication, IReadOnlyList<double> Factors, IReadOnlyList<double?> Indicators, double Clock, string? Error)
+{
+    public RandomSettings? Random { get; init; }
+    public IReadOnlyList<string>? Journal { get; init; }
+    public IReadOnlyList<int>? StartCounts { get; init; }
+}
 
 public sealed record IndicatorSummary(double Mean, double StandardDeviation, double ConfidenceHalfWidth, double Min, double Max, int Count);
 
@@ -94,16 +99,26 @@ public static class ExperimentRunner
     public static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(90);
     private const int SeededStreams = 32;
 
-    public static ExperimentResult Run(ExperimentRequest request, CancellationToken cancellationToken = default)
+    public static int PlannedRuns(ExperimentRequest request)
     {
         Validate(request);
-        var plan = FullFactorial(request.Factors);
-        var replications = Math.Max(1, request.Replications);
-        if (plan.Count * replications > MaxRuns)
+        long count = Math.Max(1, request.Replications);
+        foreach (var factor in request.Factors)
         {
-            throw new ArgumentException($"План содержит {plan.Count * replications} прогонов; допускается не более {MaxRuns}.");
+            count *= factor.Levels.Count;
+            if (count > MaxRuns) break;
         }
 
+        if (count > MaxRuns) throw new ArgumentException($"План превышает лимит в {MaxRuns} прогонов.");
+        return (int)count;
+    }
+
+    public static ExperimentResult Run(ExperimentRequest request, CancellationToken cancellationToken = default,
+        Action<int>? onCompletedRun = null, bool returnPartialOnCancel = false)
+    {
+        var total = PlannedRuns(request);
+        var plan = FullFactorial(request.Factors);
+        var replications = Math.Max(1, request.Replications);
         var indicators = request.Indicators.Select(indicator => ExpressionParser.Parse(indicator.Expression)).ToList();
         var stopwatch = Stopwatch.StartNew();
         var runs = new List<ExperimentRun>();
@@ -111,22 +126,30 @@ public static class ExperimentRunner
 
         for (var point = 0; point < plan.Count && stopwatch.Elapsed < TimeLimit; point++)
         {
+            if (returnPartialOnCancel && cancellationToken.IsCancellationRequested) break;
             var levels = plan[point];
             var text = ApplyTextFactors(request.ModelText, request.Factors, levels);
             for (var replication = 0; replication < replications; replication++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                if (returnPartialOnCancel && cancellationToken.IsCancellationRequested) break;
+                if (!returnPartialOnCancel) cancellationToken.ThrowIfCancellationRequested();
                 if (stopwatch.Elapsed >= TimeLimit)
                 {
-                    messages.Add($"Достигнут предел времени эксперимента ({TimeLimit.TotalSeconds:N0} с): выполнено {runs.Count} прогонов.");
                     break;
                 }
 
                 runs.Add(RunOnce(text, request, levels, indicators, point, replication));
+                onCompletedRun?.Invoke(runs.Count);
             }
         }
 
-        var points = plan.Select((levels, index) => Summarize(index, levels, runs.Where(run => run.Point == index).ToList(), indicators.Count)).ToList();
+        if (runs.Count < total)
+        {
+            messages.Add(cancellationToken.IsCancellationRequested
+                ? $"Серия отменена. Выполнено {runs.Count} из {total} прогонов."
+                : $"Достигнут предел времени эксперимента ({TimeLimit.TotalSeconds:N0} с): выполнено {runs.Count} прогонов.");
+        }
+        var points = runs.GroupBy(run => run.Point).Select(group => Summarize(group.Key, plan[group.Key], group.ToList(), indicators.Count)).ToList();
         return new ExperimentResult
         {
             FactorNames = request.Factors.Select(factor => factor.Name).ToList(),
@@ -237,7 +260,7 @@ public static class ExperimentRunner
             {
                 for (var stream = 1; stream <= SeededStreams; stream++)
                 {
-                    engine.SeedRandom(stream, 104_729L * replication + 7_919L * stream);
+                    engine.SeedRandom(stream, 104_729L * replication + 7_919L * stream, "replication");
                 }
             }
 
@@ -261,7 +284,10 @@ public static class ExperimentRunner
             var (session, result) = SimulationSession.Create(text, "Эксперимент", beforeFirstStart: Prepare);
             if (session is null)
             {
-                return new ExperimentRun(point, replication, levels, indicators.Select(_ => (double?)null).ToList(), 0, string.Join("; ", result.Errors));
+                return new ExperimentRun(point, replication, levels, indicators.Select(_ => (double?)null).ToList(), 0, string.Join("; ", result.Errors))
+                {
+                    Journal = result.Journal,
+                };
             }
 
             if (result.State == "idle")
@@ -270,7 +296,12 @@ public static class ExperimentRunner
             }
 
             var values = indicators.Select(indicator => Evaluate(indicator, session.Engine)).ToList();
-            return new ExperimentRun(point, replication, levels, values, session.Engine.AbsoluteClock, result.RuntimeError);
+            return new ExperimentRun(point, replication, levels, values, session.Engine.AbsoluteClock, result.RuntimeError)
+            {
+                Random = session.Engine.RandomSettings(),
+                Journal = result.Success ? null : result.Journal,
+                StartCounts = result.RunSettings?.StartCounts,
+            };
         }
         catch (SimulationException exception)
         {

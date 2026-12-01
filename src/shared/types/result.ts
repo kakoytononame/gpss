@@ -1,6 +1,7 @@
 /** Contracts of `/api/alina-gpss/studio/results` (backend/GpssStudio.WebApi/Controllers/ResultsController.cs). */
 import type { ExperimentFactor, ExperimentIndicator, ExperimentResult } from './experiment';
-import type { SimulationReport } from './simulation';
+import type { SimulationMonitoring } from '../api/simulationApi';
+import type { SimulationReport, SimulationResult, SimulationRunAction } from './simulation';
 
 export type SimulationResultKind = 'single' | 'series';
 
@@ -29,7 +30,19 @@ export interface SingleResultPayload {
   Inputs: ResultInputValue[];
   /** Termination count of the form's run settings (null when the run did not use a form). */
   StartCount: number | null;
-  Report: SimulationReport;
+  Report: SimulationReport | null;
+  /** Present on records saved with a run snapshot. */
+  Run?: SavedSimulationRun;
+}
+
+export interface SavedSimulationRun extends Pick<SimulationResult, 'State' | 'Errors' | 'RuntimeError' | 'Journal' | 'RunSettings'> {
+  BreakpointLines: number[];
+  Monitoring: SimulationMonitoring | null;
+  /** Commands sent by the client, including fallback START, for older simulation servers. */
+  Actions: SimulationRunAction[];
+  Clock: number;
+  TerminationCount: number;
+  StopReason: string | null;
 }
 
 /** Payload of a series of experiments: the model, the plan and the table of points. */
@@ -40,6 +53,7 @@ export interface SeriesResultPayload {
   Indicators: ExperimentIndicator[];
   Replications: number;
   StartCount: number;
+  ObjectiveIndicator?: number | null;
   Maximize: boolean;
   Result: ExperimentResult;
 }

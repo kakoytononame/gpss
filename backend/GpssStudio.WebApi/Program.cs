@@ -33,6 +33,7 @@ builder.Services.AddDbContext<GpssStudioDbContext>(options =>
 builder.Services.AddScoped<ITebRepository, TebRepository>();
 builder.Services.AddScoped<ITebService, TebService>();
 builder.Services.AddSingleton<SimulationSessionStore>();
+builder.Services.AddSingleton<ExperimentJobs>();
 builder.Services.AddScoped<StudioProjectService>();
 builder.Services.AddScoped<SimulationResultService>();
 

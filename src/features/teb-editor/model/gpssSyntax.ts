@@ -231,3 +231,42 @@ export function lineRange(text: string, line: number): [number, number] {
   const start = lines.slice(0, Math.max(0, line - 1)).reduce((sum, item) => sum + item.length + 1, 0);
   return [start, start + (lines[line - 1]?.length ?? 0)];
 }
+
+/** Selects an operand, or the place where a missing operand belongs. */
+export function sourceRange(text: string, line: number, operand?: string): [number, number] {
+  const [start, end] = lineRange(text, line);
+  if (!operand || !/^[A-Z]$/.test(operand)) return [start, end];
+
+  const row = text.slice(start, end);
+  const tokens = tokenizeLine(row);
+  const operation = tokens.findIndex((token) => ['block', 'definition', 'command'].includes(token.kind));
+  if (operation < 0) return [start, end];
+
+  const auxiliary = tokens.findIndex((token) => token.kind === 'auxiliary');
+  let position = tokens.slice(0, Math.max(operation, auxiliary) + 1).reduce((sum, token) => sum + token.text.length, 0);
+  let index = 0;
+  const target = operand.charCodeAt(0) - 65;
+  let depth = 0;
+  let quoted = false;
+  let field = position;
+  for (; position < row.length; position++) {
+    const character = row[position];
+    if (character === '"') quoted = !quoted;
+    if (!quoted && character === '(') depth++;
+    if (!quoted && character === ')') depth = Math.max(0, depth - 1);
+    if (quoted || depth > 0) continue;
+
+    if (character === ',') {
+      if (index === target) break;
+      index++;
+      field = position + 1;
+    } else if (character === ';' || (/\s/.test(character) && row.slice(field, position).trim() && !/^\s*,/.test(row.slice(position)))) {
+      break;
+    }
+  }
+
+  if (index < target) return [start + position, start + position];
+  const value = row.slice(field, position);
+  const trimmedStart = start + field + value.length - value.trimStart().length;
+  return [trimmedStart, Math.max(trimmedStart, start + field + value.trimEnd().length)];
+}

@@ -23,6 +23,10 @@ public static class Translator
             {
                 TranslateStatement(statement, model);
             }
+            catch (OperandFormatException exception)
+            {
+                model.Errors.Add(new TranslationError(statement.Line, $"{statement.Operation}: {exception.Message}") { Operand = exception.Operand });
+            }
             catch (FormatException exception)
             {
                 model.Errors.Add(new TranslationError(statement.Line, $"{statement.Operation}: {exception.Message}"));
@@ -66,7 +70,7 @@ public static class Translator
                 }
                 else
                 {
-                    model.Errors.Add(new TranslationError(statement.Line, $"EQU: значение \"{statement.Operand(0)}\" должно быть числом."));
+                    model.Errors.Add(new TranslationError(statement.Line, $"EQU: значение \"{statement.Operand(0)}\" должно быть числом.") { Operand = "A" });
                 }
             }
         }
@@ -309,13 +313,13 @@ public static class Translator
 
         EntityRef Entity(int index)
         {
-            var reference = EntityRef.Parse(Require(s, index, "имя объекта"));
+            var reference = ReadOperand(index, () => EntityRef.Parse(Require(s, index, "имя объекта")));
             RegisterName(model, reference.LiteralName);
             return reference;
         }
 
-        BlockRef? OptionalBlock(int index) => s.HasOperand(index) ? BlockRef.Parse(s.Operand(index), model.Labels) : null;
-        Expr? Optional(int index) => s.HasOperand(index) ? ExpressionParser.Parse(s.Operand(index)) : null;
+        BlockRef? OptionalBlock(int index) => s.HasOperand(index) ? ReadOperand(index, () => BlockRef.Parse(s.Operand(index), model.Labels)) : null;
+        Expr? Optional(int index) => s.HasOperand(index) ? ReadOperand(index, () => ExpressionParser.Parse(s.Operand(index))) : null;
 
         switch (s.Operation)
         {
@@ -495,7 +499,7 @@ public static class Translator
                 var snaClass = s.HasOperand(4) ? s.Operand(4).ToUpperInvariant() : null;
                 if (!ConditionOperators.Logical.Contains(condition) && snaClass is null)
                 {
-                    throw new FormatException("в условном режиме требуется класс СЧА (операнд E).");
+                    throw new OperandFormatException(4, "в условном режиме требуется класс СЧА (операнд E).");
                 }
 
                 if (s.Operation == "COUNT")
@@ -616,7 +620,7 @@ public static class Translator
     private static TransferBlock CreateTransfer(SourceStatement s, GpssModel model, string? label, string text)
     {
         var a = s.Operand(0);
-        BlockRef? Ref(int index) => s.HasOperand(index) ? BlockRef.Parse(s.Operand(index), model.Labels) : null;
+        BlockRef? Ref(int index) => s.HasOperand(index) ? ReadOperand(index, () => BlockRef.Parse(s.Operand(index), model.Labels)) : null;
 
         TransferBlock Make(TransferMode mode, Expr? fraction = null, BlockRef? first = null, BlockRef? second = null, Expr? step = null, ParameterRef? parameter = null) => new()
         {
@@ -629,7 +633,7 @@ public static class Translator
             case "":
                 if (!s.HasOperand(1))
                 {
-                    throw new FormatException("не задана метка перехода (B).");
+                    throw new OperandFormatException(1, "не задана метка перехода (B).");
                 }
 
                 return Make(TransferMode.Unconditional, second: Ref(1));
@@ -659,7 +663,7 @@ public static class Translator
         statement.Label ?? throw new FormatException("требуется имя в поле метки.");
 
     private static string Require(SourceStatement statement, int index, string description) =>
-        statement.HasOperand(index) ? statement.Operand(index) : throw new FormatException($"не задан операнд {(char)('A' + index)} ({description}).");
+        statement.HasOperand(index) ? statement.Operand(index) : throw new OperandFormatException(index, $"не задан операнд {(char)('A' + index)} ({description}).");
 
     private static double RequireConstant(SourceStatement statement, int index, GpssModel model, string description)
     {
@@ -669,8 +673,30 @@ public static class Translator
             return value;
         }
 
-        return model.Constants.TryGetValue(text, out value) ? value : throw new FormatException($"операнд {(char)('A' + index)} ({description}) должен быть числом.");
+        return model.Constants.TryGetValue(text, out value) ? value : throw new OperandFormatException(index, $"операнд {(char)('A' + index)} ({description}) должен быть числом.");
     }
 
-    private static Expr Parse(SourceStatement statement, int index, string description) => ExpressionParser.Parse(Require(statement, index, description));
+    private static Expr Parse(SourceStatement statement, int index, string description) =>
+        ReadOperand(index, () => ExpressionParser.Parse(Require(statement, index, description)));
+
+    private static T ReadOperand<T>(int index, Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (FormatException exception) when (exception is not OperandFormatException)
+        {
+            throw new OperandFormatException(index, exception.Message, exception);
+        }
+        catch (SimulationException exception)
+        {
+            throw new OperandFormatException(index, exception.Message, exception);
+        }
+    }
+
+    private sealed class OperandFormatException(int index, string message, Exception? inner = null) : FormatException(message, inner)
+    {
+        public string Operand { get; } = ((char)('A' + index)).ToString();
+    }
 }

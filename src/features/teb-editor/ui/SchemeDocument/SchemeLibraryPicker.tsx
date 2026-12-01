@@ -4,6 +4,7 @@ import { LibraryItemIcon } from '../../../../shared/ui/LibraryItemIcon/LibraryIt
 import { LIBRARY_CATALOG, projectLibraryCatalog } from '../../../../widgets/desktop-shell/ProjectExplorer/explorerTrees';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { requiresInsertionOperands } from '../../model/linkInsertion';
+import { libraryDetails, readFavorites } from '../../model/libraryDetails';
 import './SchemeLibraryPicker.css';
 
 interface SchemeLibraryPickerProps {
@@ -22,7 +23,13 @@ export function SchemeLibraryPicker({ link, onSelect, onClose }: SchemeLibraryPi
   const [activeIndex, setActiveIndex] = useState(0);
   const [duration, setDuration] = useState('1');
   const [operandDraft, setOperandDraft] = useState({ itemId: '', value: '' });
-  const isProject = useTebEditorStore((state) => Boolean(state.project));
+  const project = useTebEditorStore((state) => state.project);
+  const isProject = Boolean(project);
+  const apiUrl = useTebEditorStore((state) => state.apiBaseUrl);
+  const favoritesKey = `gpss.library-favorites.v1:${apiUrl}`;
+  const [favorites, setFavorites] = useState(() => readFavorites(favoritesKey));
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favoriteError, setFavoriteError] = useState('');
   const getLinkInsertionError = useTebEditorStore((state) => state.getLinkInsertionError);
   const normalizedQuery = query.trim().toLowerCase();
   const terms = normalizedQuery.split(/\s+/).filter(Boolean);
@@ -31,11 +38,25 @@ export function SchemeLibraryPicker({ link, onSelect, onClose }: SchemeLibraryPi
   const found = catalog
     .filter(({ item, category }) => {
       const text = `${item.label} ${category}`.toLowerCase();
-      return terms.every((term) => text.includes(term));
+      return (!favoritesOnly || favorites.includes(item.id)) && terms.every((term) => text.includes(term));
     })
     .sort((a, b) => matchRank(a.item.label) - matchRank(b.item.label));
   const matches = link ? found.filter(({ item }) => !getLinkInsertionError(link.id, item)) : found;
   const activeItem = matches[activeIndex]?.item;
+  const details = activeItem && libraryDetails(activeItem, project);
+  function toggleFavorite() {
+    if (!activeItem) return;
+    const latest = readFavorites(favoritesKey);
+    const next = latest.includes(activeItem.id) ? latest.filter((id) => id !== activeItem.id) : [...latest, activeItem.id];
+    try {
+      localStorage.setItem(favoritesKey, JSON.stringify(next));
+      setFavorites(next);
+      setFavoriteError('');
+      if (favoritesOnly) setActiveIndex(0);
+    } catch {
+      setFavoriteError('Браузер не разрешил сохранить избранное.');
+    }
+  }
   const withDuration = Boolean(link && isProject && activeItem && !activeItem.projectClass && activeItem.label === 'ADVANCE');
   const withOperands = Boolean(
     link && isProject && activeItem && !activeItem.projectClass && !['ADVANCE', 'BUFFER', 'TRACE', 'UNTRACE'].includes(activeItem.label),
@@ -144,6 +165,25 @@ export function SchemeLibraryPicker({ link, onSelect, onClose }: SchemeLibraryPi
           }}
           onKeyDown={handleSearchKeyDown}
         />
+        <div className="scheme-library-picker__filters">
+          <button
+            type="button"
+            className="icon-button"
+            aria-pressed={favoritesOnly}
+            onClick={() => {
+              setFavoritesOnly(!favoritesOnly);
+              setActiveIndex(0);
+            }}
+          >
+            Избранное
+          </button>
+          {activeItem && (
+            <button type="button" className="icon-button" onClick={toggleFavorite}>
+              {favorites.includes(activeItem.id) ? 'Открепить тип' : 'Закрепить тип'}
+            </button>
+          )}
+          {favoriteError && <span role="alert">{favoriteError}</span>}
+        </div>
         <div className="scheme-library-picker__results">
           <ul id={listId} role="listbox" aria-label="Элементы библиотеки">
             {matches.map(({ item, category }, index) => (
@@ -155,7 +195,7 @@ export function SchemeLibraryPicker({ link, onSelect, onClose }: SchemeLibraryPi
                 role="option"
                 aria-selected={index === activeIndex}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => (link ? setActiveIndex(index) : select(item))}
+                onClick={() => setActiveIndex(index)}
               >
                 <LibraryItemIcon item={item} />
                 <span>
@@ -165,9 +205,25 @@ export function SchemeLibraryPicker({ link, onSelect, onClose }: SchemeLibraryPi
               </li>
             ))}
           </ul>
-          {matches.length === 0 ? <p role="status">{unavailable || 'Совпадений не найдено.'}</p> : null}
+          {matches.length === 0 ? (
+            <p role="status">{unavailable || (favoritesOnly && !query ? 'В этом каталоге пока нет закреплённых типов.' : 'Совпадений не найдено.')}</p>
+          ) : null}
         </div>
         <footer>
+          {details && activeItem && (
+            <section className="scheme-library-picker__details" aria-label="Сведения о типе">
+              <strong>{activeItem.label}</strong>
+              <p>{details.description}</p>
+              <dl>
+                <dt>Параметры</dt>
+                <dd>{details.parameters.join(', ') || 'Нет'}</dd>
+                <dt>Входы</dt>
+                <dd>{details.inputs.join(', ') || 'Нет'}</dd>
+                <dt>Выходы</dt>
+                <dd>{details.outputs.join(', ') || 'Нет'}</dd>
+              </dl>
+            </section>
+          )}
           {withDuration && (
             <label className="scheme-library-picker__duration">
               Время задержки
@@ -204,16 +260,16 @@ export function SchemeLibraryPicker({ link, onSelect, onClose }: SchemeLibraryPi
             <button className="icon-button" type="button" onClick={close}>
               Отмена
             </button>
-            {link && (
+            {
               <button
                 className="icon-button"
                 type="button"
                 disabled={!activeItem || (withDuration && !durationValid) || operandsMissing}
                 onClick={() => activeItem && select(activeItem)}
               >
-                Вставить
+                {link ? 'Вставить' : 'Добавить на схему'}
               </button>
-            )}
+            }
           </div>
         </footer>
       </div>

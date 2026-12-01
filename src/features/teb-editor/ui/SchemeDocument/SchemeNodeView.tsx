@@ -5,16 +5,22 @@ import { getGpssBlockIconShape } from '../../../../shared/lib/gpssBlockShapes';
 import { BASIC_TEB_SHAPES } from '../../../../shared/lib/tebIconPaths';
 import { LibraryItemIcon } from '../../../../shared/ui/LibraryItemIcon/LibraryItemIcon';
 import { LIBRARY_CATALOG } from '../../../../widgets/desktop-shell/ProjectExplorer/explorerTrees';
-import { getNodeTextMetrics, SCHEME_PORTS, type SchemePort } from './schemeGeometry';
+import type { GraphPort } from '../../model/schemeGraph';
+import { getNodeTextMetrics } from './schemeGeometry';
 
 interface SchemeNodeViewProps {
   node: SchemeNode;
   zoom: number;
   isSelected: boolean;
+  isGrouped: boolean;
   isConnectionTarget: boolean;
-  showPorts: boolean;
+  ports: GraphPort[];
+  portError: (port: GraphPort) => string | undefined;
+  issue?: { portId?: number | null; direction?: GraphPort['direction'] | null };
   onPointerDown: (node: SchemeNode, event: PointerEvent<HTMLDivElement>) => void;
-  onPortPointerDown: (node: SchemeNode, port: SchemePort, event: PointerEvent<HTMLSpanElement>) => void;
+  onSelect: (addToGroup: boolean) => void;
+  onPortPointerDown: (node: SchemeNode, port: GraphPort, event: PointerEvent<HTMLButtonElement>) => void;
+  onPortActivate: (port: GraphPort) => void;
   onOpen: () => void;
 }
 
@@ -42,7 +48,21 @@ function nodeIcon(node: SchemeNode) {
   return { iconShape: node.iconShape ?? defaultShape };
 }
 
-export function SchemeNodeView({ node, zoom, isSelected, isConnectionTarget, showPorts, onPointerDown, onPortPointerDown, onOpen }: SchemeNodeViewProps) {
+export function SchemeNodeView({
+  node,
+  zoom,
+  isSelected,
+  isGrouped,
+  isConnectionTarget,
+  ports,
+  portError,
+  issue,
+  onPointerDown,
+  onSelect,
+  onPortPointerDown,
+  onPortActivate,
+  onOpen,
+}: SchemeNodeViewProps) {
   const iconSize = Math.min(26, node.width * 0.18, node.height * 0.52);
   const textMetrics = getNodeTextMetrics(node, node.isBoundary ? 0 : iconSize + 6);
 
@@ -54,7 +74,8 @@ export function SchemeNodeView({ node, zoom, isSelected, isConnectionTarget, sho
         !node.isBoundary && 'scheme-node--with-icon',
         node.isComposite && 'scheme-node--composite',
         node.isBoundary && 'scheme-node--boundary',
-        isSelected && 'is-selected',
+        (isSelected || isGrouped) && 'is-selected',
+        issue && 'is-source-issue',
         isConnectionTarget && 'is-connection-target',
       )}
       style={{
@@ -64,7 +85,6 @@ export function SchemeNodeView({ node, zoom, isSelected, isConnectionTarget, sho
         height: `${node.height * zoom}px`,
         padding: `${textMetrics.paddingY * zoom}px ${textMetrics.paddingX * zoom}px`,
         columnGap: 6 * zoom,
-        gridTemplateColumns: node.isBoundary ? undefined : `${iconSize * zoom}px minmax(0, 1fr)`,
         backgroundColor: node.backgroundColor,
         borderColor: node.borderColor,
         borderWidth: node.borderWidth !== undefined ? `${node.borderWidth}px` : undefined,
@@ -75,23 +95,62 @@ export function SchemeNodeView({ node, zoom, isSelected, isConnectionTarget, sho
         fontWeight: node.fontBold ? 700 : undefined,
         fontStyle: node.fontItalic ? 'italic' : undefined,
       }}
-      role="button"
-      tabIndex={0}
-      aria-label={node.label}
       title={node.isComposite ? 'Композитный ТЭБ: двойной щелчок открывает его схему' : undefined}
-      aria-pressed={isSelected}
       onDoubleClick={onOpen}
       onPointerDown={(event) => onPointerDown(node, event)}
     >
-      {!node.isBoundary && <LibraryItemIcon item={nodeIcon(node)} className="scheme-node__icon" />}
-      <span className="scheme-node__label">{node.label}</span>
-      {showPorts ? (
-        <span className="scheme-node__ports" aria-hidden="true">
-          {SCHEME_PORTS.map((port) => (
-            <span className={`scheme-node-port scheme-node-port--${port}`} key={port} onPointerDown={(event) => onPortPointerDown(node, port, event)} />
-          ))}
+      <div
+        className="scheme-node__control"
+        style={{ gridTemplateColumns: node.isBoundary ? undefined : `${iconSize * zoom}px minmax(0, 1fr)` }}
+        role="button"
+        tabIndex={0}
+        data-scheme-node-id={node.id}
+        aria-label={node.label}
+        aria-pressed={isSelected || isGrouped}
+        aria-describedby={issue ? 'scheme-source-issue' : undefined}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onSelect(event.shiftKey);
+          }
+        }}
+      >
+        {!node.isBoundary && <LibraryItemIcon item={nodeIcon(node)} className="scheme-node__icon" />}
+        <span className="scheme-node__label">{node.label}</span>
+      </div>
+      {ports.length > 0 && (
+        <span className="scheme-node__ports">
+          {ports.map((port) => {
+            const reason = portError(port);
+            const highlighted = issue?.portId === port.portId && (!issue.direction || issue.direction === port.direction);
+            const name = `${node.label}: ${port.label}${reason ? ` — ${reason}` : ''}`;
+            const sidePosition = `${port.position * 100}%`;
+            return (
+              <button
+                type="button"
+                className={classNames(
+                  'scheme-node-port',
+                  `scheme-node-port--${port.side}`,
+                  `scheme-node-port--${port.direction}`,
+                  highlighted && 'is-source-issue',
+                )}
+                style={port.side === 'left' || port.side === 'right' ? { top: sidePosition } : { left: sidePosition }}
+                key={`${port.direction}-${port.portId}`}
+                title={name}
+                aria-label={name}
+                aria-disabled={Boolean(reason)}
+                aria-describedby={highlighted ? 'scheme-source-issue' : undefined}
+                onPointerDown={(event) => onPortPointerDown(node, port, event)}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (event.detail === 0 && !reason) onPortActivate(port);
+                }}
+              />
+            );
+          })}
         </span>
-      ) : null}
+      )}
     </div>
   );
 }

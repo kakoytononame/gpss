@@ -55,6 +55,9 @@ public sealed class ExperimentTests
 
         Assert.Single(result.Points);
         Assert.Equal(3, result.Runs.Select(run => run.Indicators[0]).Distinct().Count());
+        Assert.Equal("default", result.Runs[0].Random!.Streams.First(seed => seed.Stream == 1).Source);
+        Assert.Equal(104_729L + 7_919L, result.Runs[1].Random!.Streams.First(seed => seed.Stream == 1).Seed);
+        Assert.Equal([300], result.Runs[1].StartCounts);
     }
 
     [Fact]
@@ -81,6 +84,19 @@ public sealed class ExperimentTests
         var request = new ExperimentRequest { ModelText = Model, Indicators = indicator.Length == 0 ? [] : [new ExperimentIndicator { Expression = indicator }] };
 
         Assert.Throws<ArgumentException>(() => ExperimentRunner.Run(request));
+    }
+
+    [Fact]
+    public void CancelAfterSecondRun_KeepsThoseReplicationsAndTheirStatistics()
+    {
+        using var cancel = new CancellationTokenSource();
+        var result = ExperimentRunner.Run(Request([], 6), cancel.Token, count =>
+        {
+            if (count == 2) cancel.Cancel();
+        }, returnPartialOnCancel: true);
+        Assert.Equal(2, result.Runs.Count);
+        Assert.Equal(2, Assert.Single(result.Points).Indicators[0]!.Count);
+        Assert.Contains("2 из 6", Assert.Single(result.Messages));
     }
 
     [Fact]

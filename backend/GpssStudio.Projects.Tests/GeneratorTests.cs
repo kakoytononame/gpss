@@ -77,6 +77,98 @@ public sealed class GeneratorTests
     }
 
     [Fact]
+    public void Generate_MapsReorderedCommandsAndDoesNotMapRemovedTransitions()
+    {
+        var scheme = PortScheme();
+        var result = ModelGenerator.Generate(scheme, "Порт");
+        var lines = Lines(result);
+
+        var start = Assert.Single(result.LineSources, source => lines[source.Line - 1] == "START 20");
+        var owner = Assert.Single(start.Sources);
+        Assert.Equal("teb5", owner.NodeId);
+        Assert.Equal(3, owner.SourceLine);
+        Assert.DoesNotContain(result.LineSources.SelectMany(source => source.Sources), source => source.LinkId == scheme.Links[0].Id);
+    }
+
+    [Fact]
+    public void Generate_MapsNestedConnectionAndDiagnosticToExactSource()
+    {
+        var first = Teb("first", "Одно имя", "GENERATE 1", outputs: [LastBlock()]);
+        var second = Teb("second", "Одно имя", "TERMINATE 1", [FirstBlock()]);
+        var link = Link("first", 2, "second");
+        link.GpssText = "wait ADVANCE 2\nSEIZE";
+        var composite = new TebNode
+        {
+            Id = "nested", NameInModel = "nested", Kind = TebKinds.Composite,
+            Child = new TebScheme { Nodes = [first, second], Links = [link] },
+        };
+        var result = ModelGenerator.Generate(new TebScheme { Nodes = [composite] }, "M");
+        var lines = Lines(result);
+
+        var renamed = Assert.Single(result.LineSources, source => lines[source.Line - 1] == "connection1_wait ADVANCE 2");
+        Assert.Equal(link.Id, Assert.Single(renamed.Sources).LinkId);
+        var error = Assert.Single(result.Messages, message => message.Severity == GenerationMessage.Error);
+        Assert.Equal("SEIZE", lines[error.Line!.Value - 1]);
+        var source = Assert.IsType<GenerationSource>(error.Source);
+        Assert.Equal(new[] { "nested" }, source.SchemePath);
+        Assert.Equal(link.Id, source.LinkId);
+        Assert.Equal(2, source.SourceLine);
+        Assert.Equal("A", source.Operand);
+    }
+
+    [Fact]
+    public void Generate_MapsRewrittenOutputLabelAcrossCompositeBoundary()
+    {
+        var topLink = Link("entry", 2, "group");
+        var childLink = Link("boundary:in:1", 1, "finish");
+        childLink.Id = topLink.Id;
+        var scheme = new TebScheme
+        {
+            Nodes =
+            [
+                Teb("entry", "Прибытие", "GENERATE 1\nTRANSFER BOTH,out,Later\nLater TERMINATE", outputs: [LabelPort(2, "out")]),
+                new TebNode
+                {
+                    Id = "group", Kind = TebKinds.Composite, NameInModel = "group", Inputs = [FirstBlock()],
+                    Child = new TebScheme
+                    {
+                        Nodes = [Teb("finish", "Завершение", "TERMINATE 1", [FirstBlock()])],
+                        Boundary = [new BoundaryConnector { Id = "boundary:in:1", DefinitionId = 1 }],
+                        Links = [childLink],
+                    },
+                },
+            ],
+            Links = [topLink],
+        };
+        var result = ModelGenerator.Generate(scheme, "M");
+        var lines = Lines(result);
+
+        Assert.True(result.Success, string.Join("\n", result.Messages));
+        var transfer = Assert.Single(result.LineSources, source => lines[source.Line - 1].StartsWith("TRANSFER BOTH,finish_", StringComparison.Ordinal));
+        Assert.Equal("entry", transfer.Sources[0].NodeId);
+        Assert.Collection(transfer.Sources.Skip(1),
+            source => { Assert.Equal(topLink.Id, source.LinkId); Assert.Empty(source.SchemePath); },
+            source => { Assert.Equal(childLink.Id, source.LinkId); Assert.Equal(new[] { "group" }, source.SchemePath); });
+    }
+
+    [Fact]
+    public void Generate_ReportsTheInputPortWithTheMissingLabel()
+    {
+        var scheme = new TebScheme
+        {
+            Nodes = [Teb("first", "First", "GENERATE 1", outputs: [LastBlock()]), Teb("second", "Second", "TERMINATE 1", [LabelPort(7, "missing")])],
+            Links = [Link("first", 2, "second", 7)],
+        };
+
+        var result = ModelGenerator.Generate(scheme, "M");
+        var error = Assert.Single(result.Messages, message => message.NodeId == "second" && message.Severity == GenerationMessage.Error);
+        var source = Assert.IsType<GenerationSource>(error.Source);
+        Assert.Equal("second", source.NodeId);
+        Assert.Equal(7, source.PortId);
+        Assert.Equal("input", source.PortDirection);
+    }
+
+    [Fact]
     public void Generate_ModelRunsInTheSimulator()
     {
         var result = ModelGenerator.Generate(PortScheme(), "Порт");

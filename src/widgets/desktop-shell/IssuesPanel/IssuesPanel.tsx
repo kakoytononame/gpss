@@ -45,10 +45,22 @@ export function IssuesPanel() {
   const setIssueFilter = useTebEditorStore((state) => state.setIssueFilter);
   const activateDocument = useTebEditorStore((state) => state.activateDocument);
   const focusProjectNode = useTebEditorStore((state) => state.focusProjectNode);
+  const focusGenerationIssue = useTebEditorStore((state) => state.focusGenerationIssue);
+  const showModelTextLine = useTebEditorStore((state) => state.showModelTextLine);
   const allRows = useIssueRows();
   const rows = issueFilter === 'all' ? allRows : allRows.filter((row) => row.type === issueFilter);
 
   function goToIssue(row: IssueItem | undefined = rows[0]) {
+    if (row?.generationModelIndex !== undefined) {
+      focusGenerationIssue(row);
+      return;
+    }
+
+    if (row?.documentId === 'model-text' && row.line) {
+      showModelTextLine(row.line);
+      return;
+    }
+
     if (row?.documentId) {
       activateDocument(row.documentId);
     }

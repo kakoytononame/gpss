@@ -3,6 +3,7 @@ import { createProjectApi } from '../../../../shared/api/projectApi';
 import { createSimulationApi } from '../../../../shared/api/simulationApi';
 import type { StudioForm } from '../../../../shared/types/project';
 import { withDocument } from '../../model/documents';
+import { formInputValues } from '../../model/simulationResults';
 import {
   formMonitoring,
   indicatorsById,
@@ -67,13 +68,19 @@ export const createFormSlice: StateCreator<TebEditorStore, [], [], FormSliceStat
         return false;
       }
 
+      const { simulationContextId } = get();
       set({ formBusy: true, syncStatus: 'syncing', syncMessage: 'Формирование текста модели по форме...' });
       try {
         const result = await createProjectApi(get().apiBaseUrl).applyForm(form.ModelText || get().modelText, form.Inputs);
+        if (get().simulationContextId !== simulationContextId) {
+          set({ formBusy: false });
+          return false;
+        }
         get().setModelText(result.Text);
         set({
           formBusy: false,
           simulationMonitoring: formMonitoring(form),
+          simulationFormInputs: { ModelText: result.Text, FormName: form.Name, Inputs: formInputValues(form) },
           simulationStartCount: Math.max(1, form.Run.StartCount),
           syncStatus: result.Messages.length > 0 ? 'warning' : 'saved',
           syncMessage: result.Messages.length > 0 ? result.Messages.join(' ') : `Текст модели сформирован по форме «${form.Name}».`,
@@ -90,16 +97,16 @@ export const createFormSlice: StateCreator<TebEditorStore, [], [], FormSliceStat
         return;
       }
 
+      const previousRun = get().lastSimulationRun;
       await get().startSimulation();
-      const completed = get().simulationState === 'completed';
+      const run = get().lastSimulationRun;
       const form = currentForm();
       if (form?.DynamicForm && get().simulationSessionId) {
         get().openForm(get().projectFormIndex, 'dynamic-form');
         await get().refreshFormIndicators();
       }
 
-      // A completed run is kept as a single experiment of the project ("Результаты моделирования").
-      if (completed) {
+      if (run !== previousRun && run?.payload.Run?.State === 'completed' && get().lastSimulationRun === run) {
         await get().saveSimulationResult({ auto: true });
       }
     },

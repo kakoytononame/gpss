@@ -4,7 +4,7 @@ import arrowDownIcon from '../../../shared/assets/icons/gpss-native/arrowdown_16
 import closeIcon from '../../../shared/assets/icons/gpss-native/closeblack_13.png';
 import pinIcon from '../../../shared/assets/icons/gpss-native/ribbonpin.png';
 import type { ExplorerMode } from '../../../shared/types/teb';
-import { buildLibrariesTree, buildProjectTree, filterTree, LIBRARIES_TREE, PROJECT_TREE, type TreeNode } from './explorerTrees';
+import { buildLibrariesTree, buildProjectTree, buildResultsTree, filterTree, LIBRARIES_TREE, PROJECT_TREE, type TreeNode } from './explorerTrees';
 import { TreeBranch } from './TreeBranch';
 import './ProjectExplorer.css';
 
@@ -46,15 +46,18 @@ export function ProjectExplorer({ autoHide, onToggleAutoHide }: ProjectExplorerP
   const selectProjectModel = useTebEditorStore((state) => state.selectProjectModel);
   const openForm = useTebEditorStore((state) => state.openForm);
   const savedResults = useTebEditorStore((state) => state.simulationResults);
+  const loadResults = useTebEditorStore((state) => state.loadResults);
   const openResult = useTebEditorStore((state) => state.openResult);
 
   const projectTree = useMemo(
-    () => (project ? buildProjectTree(project, projectModelIndex, hasResults, savedResults) : null),
+    () => project
+      ? buildProjectTree(project, projectModelIndex, hasResults, savedResults)
+      : PROJECT_TREE.map((node) => ({ ...node, children: [...(node.children ?? []), buildResultsTree(savedResults)] })),
     [project, projectModelIndex, hasResults, savedResults],
   );
   const libraries = project?.Libraries;
   const librariesTree = useMemo(() => (libraries ? buildLibrariesTree(libraries) : LIBRARIES_TREE), [libraries]);
-  const view = { ...EXPLORER_VIEWS[explorerMode], tree: explorerMode === 'libraries' ? librariesTree : (projectTree ?? PROJECT_TREE) };
+  const view = { ...EXPLORER_VIEWS[explorerMode], tree: explorerMode === 'libraries' ? librariesTree : projectTree };
   const filteredTree = useMemo(() => filterTree(view.tree, projectSearchQuery), [view.tree, projectSearchQuery]);
   const forceExpanded = projectSearchQuery.trim().length > 0;
 
@@ -106,6 +109,7 @@ export function ProjectExplorer({ autoHide, onToggleAutoHide }: ProjectExplorerP
 
     if (node.documentId) {
       activateDocument(node.documentId);
+      if (!project && node.id === 'results-root') void loadResults();
     }
   }
 

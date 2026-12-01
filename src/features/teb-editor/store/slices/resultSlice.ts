@@ -1,17 +1,25 @@
 import type { StateCreator } from 'zustand';
 import { createResultApi, type CreateResultRequest } from '../../../../shared/api/resultApi';
 import { withDocument } from '../../model/documents';
-import { toRequestFactors, toRequestIndicators } from '../../model/experimentPlan';
-import { defaultResultName, formInputValues } from '../../model/simulationResults';
-import { modelForms } from '../../model/userForms';
-import { syncFailureMessage } from '../helpers';
+import { defaultResultName } from '../../model/simulationResults';
+import { belongsToCurrentModel } from '../runSnapshot';
 import type { ResultSliceActions, ResultSliceState, TebEditorStore } from '../types';
 
 export const initialResultState: ResultSliceState = {
   simulationResults: [],
   selectedResult: null,
   resultsBusy: false,
+  resultsError: null,
+  comparisonResult: null,
+  comparisonBusy: false,
+  comparisonError: null,
+  lastSimulationRun: null,
+  lastExperimentRun: null,
 };
+
+function resultRequestError(error: unknown) {
+  return error instanceof Error && !(error instanceof TypeError) ? error.message : 'Сервер недоступен.';
+}
 
 /**
  * Database of simulation results ("Результаты моделирования" of GPSS Studio): single experiments saved after
@@ -19,16 +27,14 @@ export const initialResultState: ResultSliceState = {
  */
 export const createResultSlice: StateCreator<TebEditorStore, [], [], ResultSliceState & ResultSliceActions> = (set, get) => {
   const api = () => createResultApi(get().apiBaseUrl);
-
-  const modelName = () => {
-    const { project, projectModelIndex, simulationReport } = get();
-    return project?.Models[projectModelIndex]?.Name ?? simulationReport?.ModelName ?? 'Модель';
-  };
+  let openRequest = 0;
+  let comparisonRequest = 0;
 
   /** Saves a result and adds it to the tree; after an automatic save the run's status message is kept and completed. */
-  const save = async (request: Omit<CreateResultRequest, 'ProjectId'>, auto = false) => {
+  const save = async (request: Omit<CreateResultRequest, 'ProjectId'>, auto = false, projectId = get().project?.Id ?? null) => {
     try {
-      const created = await api().create({ ...request, ProjectId: get().project?.Id ?? null });
+      const created = await api().create({ ...request, ProjectId: projectId });
+      if ((get().project?.Id ?? null) !== projectId) return;
       set((state) => ({
         simulationResults: [
           ...state.simulationResults.filter((item) => item.Id !== created.Id),
@@ -38,7 +44,9 @@ export const createResultSlice: StateCreator<TebEditorStore, [], [], ResultSlice
         syncMessage: `${auto ? `${state.syncMessage} ` : ''}Результат «${created.Name}» сохранён.`.trim(),
       }));
     } catch (error) {
-      set({ syncStatus: 'warning', syncMessage: `Результат моделирования не сохранён. ${syncFailureMessage(error)}` });
+      if ((get().project?.Id ?? null) === projectId) {
+        set({ syncStatus: 'warning', syncMessage: `Результат моделирования не сохранён. ${resultRequestError(error)}` });
+      }
     }
   };
 
@@ -58,51 +66,76 @@ export const createResultSlice: StateCreator<TebEditorStore, [], [], ResultSlice
     },
 
     async openResult(id) {
-      set({ resultsBusy: true });
+      const request = ++openRequest;
+      const projectId = get().project?.Id ?? null;
+      const isCurrent = () => request === openRequest && (get().project?.Id ?? null) === projectId && get().resultsBusy;
+      set((state) => ({
+        resultsBusy: true,
+        resultsError: null,
+        openDocuments: withDocument(state.openDocuments, 'results'),
+        activeDocument: 'results',
+        compactPanel: null,
+      }));
       try {
         const result = await api().get(id);
-        set((state) => ({
+        if (!isCurrent()) return;
+        if (result.ProjectId !== projectId) throw new Error('Результат сохранён в другом проекте.');
+        comparisonRequest++;
+        set({
           selectedResult: result,
           resultsBusy: false,
-          openDocuments: withDocument(state.openDocuments, 'results'),
-          activeDocument: 'results',
+          comparisonResult: null,
+          comparisonBusy: false,
+          comparisonError: null,
           syncStatus: 'saved',
           syncMessage: `Открыт результат «${result.Name}».`,
-        }));
+        });
       } catch (error) {
-        set({ resultsBusy: false, syncStatus: 'offline', syncMessage: `Результат не открыт. ${syncFailureMessage(error)}` });
+        if (!isCurrent()) return;
+        const message = `Результат не открыт. ${resultRequestError(error)}`;
+        set({ resultsBusy: false, resultsError: message, syncStatus: 'offline', syncMessage: message });
+      }
+    },
+
+    async compareResult(id) {
+      const request = ++comparisonRequest;
+      const { selectedResult: selected } = get();
+      const canCompare = Boolean(id && selected && selected.Id !== id);
+      set({ comparisonResult: null, comparisonError: null, comparisonBusy: canCompare });
+      if (!id || !selected || !canCompare) return;
+      const isCurrent = () => request === comparisonRequest && get().selectedResult?.Id === selected.Id && get().comparisonBusy;
+      try {
+        const result = await api().get(id);
+        if (!isCurrent()) return;
+        if (result.ProjectId !== selected.ProjectId || result.Kind !== selected.Kind) throw new Error('Выберите результат того же вида из этого проекта.');
+        set({ comparisonResult: result, comparisonBusy: false });
+      } catch (error) {
+        if (isCurrent()) set({ comparisonBusy: false, comparisonError: `Сравнение не загружено. ${resultRequestError(error)}` });
       }
     },
 
     async saveSimulationResult({ auto = false } = {}) {
-      const { simulationReport: report, modelText, project, projectModelIndex, projectFormIndex, simulationMonitoring, simulationStartCount } = get();
-      if (!report) {
+      const state = get();
+      const snapshot = state.lastSimulationRun;
+      if (!snapshot || !belongsToCurrentModel(state, snapshot)) {
         set({ syncStatus: 'warning', syncMessage: 'Нет результатов моделирования для сохранения.' });
         return;
       }
 
-      // The form is part of the result only when the run used its settings (monitors of the form).
-      const form = simulationMonitoring ? modelForms(project, projectModelIndex)[projectFormIndex] : undefined;
       await save(
         {
           Kind: 'single',
-          Name: defaultResultName('single', new Date(), form?.Name),
-          Payload: {
-            ModelName: modelName(),
-            ModelText: modelText,
-            FormName: form?.Name ?? null,
-            Inputs: formInputValues(form),
-            StartCount: form ? simulationStartCount : null,
-            Report: report,
-          },
+          Name: defaultResultName('single', new Date(), snapshot.payload.FormName),
+          Payload: snapshot.payload,
         },
         auto,
       );
     },
 
-    async saveExperimentResult({ auto = false } = {}) {
-      const { experimentResult: result, experimentPlan: plan, modelText } = get();
-      if (!result) {
+    async saveExperimentResult({ auto = false, snapshot = get().lastExperimentRun } = {}) {
+      const state = get();
+      if (!snapshot || (!auto && !belongsToCurrentModel(state, snapshot))) {
+        if (auto) return;
         set({ syncStatus: 'warning', syncMessage: 'Нет результатов серии экспериментов для сохранения.' });
         return;
       }
@@ -111,18 +144,10 @@ export const createResultSlice: StateCreator<TebEditorStore, [], [], ResultSlice
         {
           Kind: 'series',
           Name: defaultResultName('series', new Date()),
-          Payload: {
-            ModelName: modelName(),
-            ModelText: modelText,
-            Factors: toRequestFactors(plan.factors),
-            Indicators: toRequestIndicators(plan.indicators),
-            Replications: Math.max(1, plan.replications),
-            StartCount: Math.max(1, plan.startCount),
-            Maximize: plan.maximize,
-            Result: result,
-          },
+          Payload: snapshot.payload,
         },
         auto,
+        snapshot.projectId,
       );
     },
 
@@ -137,11 +162,12 @@ export const createResultSlice: StateCreator<TebEditorStore, [], [], ResultSlice
         set((state) => ({
           simulationResults: state.simulationResults.map((item) => (item.Id === id ? { ...item, Name: renamed.Name } : item)),
           selectedResult: state.selectedResult?.Id === id ? { ...state.selectedResult, Name: renamed.Name } : state.selectedResult,
+          comparisonResult: state.comparisonResult?.Id === id ? { ...state.comparisonResult, Name: renamed.Name } : state.comparisonResult,
           syncStatus: 'saved',
           syncMessage: `Результат переименован в «${renamed.Name}».`,
         }));
       } catch (error) {
-        set({ syncStatus: 'offline', syncMessage: `Результат не переименован. ${syncFailureMessage(error)}` });
+        set({ syncStatus: 'offline', syncMessage: `Результат не переименован. ${resultRequestError(error)}` });
       }
     },
 
@@ -151,11 +177,12 @@ export const createResultSlice: StateCreator<TebEditorStore, [], [], ResultSlice
         set((state) => ({
           simulationResults: state.simulationResults.filter((item) => item.Id !== id),
           selectedResult: state.selectedResult?.Id === id ? null : state.selectedResult,
+          comparisonResult: state.selectedResult?.Id === id || state.comparisonResult?.Id === id ? null : state.comparisonResult,
           syncStatus: 'saved',
           syncMessage: 'Результат удалён.',
         }));
       } catch (error) {
-        set({ syncStatus: 'offline', syncMessage: `Результат не удалён. ${syncFailureMessage(error)}` });
+        set({ syncStatus: 'offline', syncMessage: `Результат не удалён. ${resultRequestError(error)}` });
       }
     },
   };

@@ -7,6 +7,7 @@ import { withDocument } from '../../model/documents';
 import { appendLogLines, journalLine } from '../../model/modelLog';
 import { syncFailureMessage } from '../helpers';
 import { resetSimulationContext, selectMetricBindings, selectSchemeReport } from '../schemeReport';
+import { applyRunSnapshot, newRunSnapshot } from '../runSnapshot';
 import type { SchemeMetricBindings, SimulationSliceActions, SimulationSliceState, TebEditorStore } from '../types';
 
 const MODEL_NAME = 'Столовая';
@@ -40,6 +41,7 @@ function simulationIssues(result: SimulationResult): IssueItem[] {
     className: 'Текст модели',
     instance: error.Line > 0 ? `Строка ${error.Line}` : 'Модель',
     documentId: 'model-text',
+    line: error.Line > 0 ? error.Line : undefined,
   }));
 
   if (result.RuntimeError && result.Errors.length === 0) {
@@ -131,9 +133,11 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     const { project, projectModelIndex, modelText, breakpointLines, simulationMonitoring } = state;
     const bindings = selectMetricBindings(state);
     const modelName = project?.Models[projectModelIndex]?.Name ?? MODEL_NAME;
+    const snapshot = newRunSnapshot(state, modelName);
     const result = await api().createSession(modelText, modelName, breakpointLines, simulationMonitoring);
     if (!isCurrent()) return null;
 
+    set({ lastSimulationRun: applyRunSnapshot(snapshot, result) });
     applyResult(result, result.State === 'completed' ? 'Моделирование завершено.' : 'Модель оттранслирована.', bindings);
     return result;
   };
@@ -154,6 +158,12 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
       const bindings = get().simulationSessionBindings;
       const result = await api().execute(id, commandText);
       if (isCurrent() && get().simulationSessionId === id) {
+        const snapshot = get().lastSimulationRun;
+        if (snapshot?.sessionId === id) {
+          const previousActions = snapshot.payload.Run?.RunSettings?.Actions.length;
+          if (previousActions !== undefined && result.RunSettings && result.RunSettings.Actions.length < previousActions) return;
+          set({ lastSimulationRun: applyRunSnapshot(snapshot, result, commandText) });
+        }
         applyResult(result, `Команда ${commandText} выполнена.`, bindings);
       }
     };
@@ -221,6 +231,7 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     breakpointLines: [],
     modelState: null,
     simulationMonitoring: null,
+    simulationFormInputs: null,
     simulationStartCount: 1,
 
     async loadExampleModel() {
@@ -247,6 +258,8 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
           : {
               ...resetSimulationContext(state),
               modelText: text,
+              modelTextTarget: null,
+              issues: state.issues.filter((issue) => !issue.id.startsWith(`${SIMULATION_ISSUE_PREFIX}translation-`)),
               syncMessage: 'Текст модели изменён.',
             },
       );
@@ -266,6 +279,7 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
 
     async startSimulation() {
       await withBusy(async (isCurrent) => {
+        const startCount = Math.max(1, get().simulationStartCount);
         set((state) => ({
           simulationSessionId: null,
           simulationSessionBindings: null,
@@ -277,7 +291,7 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
 
         if (created.SessionId && created.State === 'idle') {
           // The model has no START statement: run it for the default termination count (1, or the form's).
-          await execute(`START ${Math.max(1, get().simulationStartCount)}`, isCurrent);
+          await execute(`START ${startCount}`, isCurrent);
         }
 
         if (!isCurrent()) return;

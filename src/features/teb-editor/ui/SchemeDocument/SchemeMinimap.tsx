@@ -24,8 +24,8 @@ export function SchemeMinimap({ nodes, links, surface, viewport, onNavigate }: S
   const byId = new Map(nodes.map((node) => [node.id, node]));
 
   function navigate(event: PointerEvent<SVGSVGElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    onNavigate({ x: (event.clientX - rect.left) / scale, y: (event.clientY - rect.top) / scale });
+    const transform = event.currentTarget.getScreenCTM();
+    if (transform) onNavigate(new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse()));
   }
 
   return (
@@ -51,7 +51,15 @@ export function SchemeMinimap({ nodes, links, surface, viewport, onNavigate }: S
           return <line key={link.id} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="scheme-minimap__link" />;
         })}
       {nodes.map((node) => (
-        <rect key={node.id} x={node.x} y={node.y} width={node.width} height={node.height} fill={node.backgroundColor ?? '#80c7ee'} className="scheme-minimap__node" />
+        <rect
+          key={node.id}
+          x={node.x}
+          y={node.y}
+          width={node.width}
+          height={node.height}
+          fill={node.backgroundColor ?? '#80c7ee'}
+          className="scheme-minimap__node"
+        />
       ))}
       <rect className="scheme-minimap__view" x={viewport.left} y={viewport.top} width={viewport.width} height={viewport.height} />
     </svg>

@@ -27,6 +27,33 @@ export interface TranslationError {
   Message: string;
 }
 
+export interface RandomSeed {
+  Stream: number;
+  Seed: number;
+  Source: string;
+}
+
+export interface RandomSettings {
+  Modulus: number;
+  Multiplier: number;
+  DefaultOffset: number;
+  DefaultStride: number;
+  Streams: RandomSeed[];
+  Overrides: RandomSeed[];
+}
+
+export interface SimulationRunAction {
+  Command: string | null;
+  Expressions?: string[] | null;
+}
+
+export interface SimulationRunSettings {
+  StartCounts: number[];
+  Actions: SimulationRunAction[];
+  Random: RandomSettings | null;
+  ElapsedSeconds: number;
+}
+
 export interface SimulationReportSection {
   Id: string;
   Label: string;
@@ -89,6 +116,8 @@ export interface SimulationResult {
   Breakpoints?: BreakpointInfo[];
   BlockLines?: number[];
   StopReason?: string | null;
+  RunSettings?: SimulationRunSettings | null;
+  RunJournal?: string[] | null;
 }
 
 export interface ExampleModel {

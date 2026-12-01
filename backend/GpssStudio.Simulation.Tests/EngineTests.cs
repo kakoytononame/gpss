@@ -31,6 +31,32 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void RunSettings_RecordDefaultAndEffectiveSeedsWithReplayActions()
+    {
+        var (session, created) = SimulationSession.Create(SingleServer.Replace("GENERATE 10", "GENERATE 10,2"), "Прогон");
+        Assert.NotNull(session);
+        Assert.Empty(created.RunSettings!.StartCounts);
+
+        var first = session.Execute("START 3");
+        var initial = Assert.Single(first.RunSettings!.Random!.Streams);
+        Assert.Equal(1, initial.Stream);
+        Assert.Equal(1_000_040L, initial.Seed);
+        Assert.Equal("default", initial.Source);
+
+        session.Evaluate(["RN2"]);
+        session.Execute("RMULT -7");
+        var final = session.Execute("START 8");
+        var settings = final.RunSettings!;
+        Assert.Equal([3, 8], settings.StartCounts);
+        Assert.Equal(new[] { "START 3", null, "RMULT -7", "START 8" }, settings.Actions.Select(action => action.Command));
+        Assert.Equal(["RN2"], settings.Actions[1].Expressions);
+        var seed = Assert.Single(settings.Random!.Overrides);
+        Assert.Equal(7L, seed.Seed);
+        Assert.Equal("RMULT", seed.Source);
+        Assert.Equal(7L, settings.Random.Streams.First(item => item.Stream == 1).Seed);
+    }
+
+    [Fact]
     public void Queueing_WaitingTimesAreMeasured()
     {
         // Arrivals every 2, service 3: the server is busy from t=2 until the 10th departure at t=32.

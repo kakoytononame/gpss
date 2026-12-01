@@ -1,7 +1,8 @@
-import { studioForm, studioProjectWithForm } from '../../../test/fixtures';
+import { simulationResult, studioForm, studioProjectWithForm } from '../../../test/fixtures';
 import { buildProjectTree } from '../../../widgets/desktop-shell/ProjectExplorer/explorerTrees';
-import type { SimulationResultSummary } from '../../../shared/types/result';
-import { defaultResultName, formatResultDate, formInputValues, groupResults } from './simulationResults';
+import type { SimulationResultDetail, SimulationResultSummary } from '../../../shared/types/result';
+import { compareSimulationResults } from './compareSimulationResults';
+import { defaultResultName, formatResultDate, formInputValues, groupResults, reproductionBundle } from './simulationResults';
 
 const SUMMARIES: SimulationResultSummary[] = [
   { Id: 'a', ProjectId: 'project-1', Kind: 'single', Name: 'Эксперимент 1', CreatedAt: '2026-10-13T10:00:00Z' },
@@ -10,6 +11,42 @@ const SUMMARIES: SimulationResultSummary[] = [
 ];
 
 describe('simulation result helpers', () => {
+  it('uses only persisted values in a legacy run and marks missing replay settings', () => {
+    const report = simulationResult().Report!;
+    const legacy: SimulationResultDetail = {
+      ...SUMMARIES[0],
+      Kind: 'single',
+      Payload: { ModelText: '  GENERATE 10', ModelName: 'Старая модель', FormName: null, Inputs: [], StartCount: null, Report: report },
+    };
+    const newer: SimulationResultDetail = {
+      ...legacy,
+      Id: 'newer',
+      Payload: {
+        ...legacy.Payload,
+        Report: { ...report, EndTime: 1500 },
+        Run: {
+          State: 'completed',
+          Errors: [],
+          RuntimeError: null,
+          Journal: [],
+          BreakpointLines: [],
+          Monitoring: null,
+          Actions: [],
+          Clock: 1500,
+          TerminationCount: 0,
+          StopReason: null,
+          RunSettings: { StartCounts: [5], Actions: [], Random: null, ElapsedSeconds: 0.1 },
+        },
+      },
+    };
+
+    expect(reproductionBundle(legacy)).toMatchObject({ Result: legacy, Replay: null });
+    expect(compareSimulationResults(legacy, newer)?.times).toEqual([
+      { label: 'Длительность по модельному времени', left: 1440, right: 1500, difference: 60 },
+      { label: 'Время выполнения, с', left: null, right: 0.1, difference: null },
+    ]);
+  });
+
   it('names results by kind, form and local date', () => {
     const date = new Date(2026, 9, 3, 9, 5);
     expect(formatResultDate(date)).toBe('03.10.2026 09:05');

@@ -281,7 +281,9 @@ public sealed class SimulationEngine : IEvaluationContext
         State = RunState.Idle;
     }
 
-    public void SeedRandom(int stream, long seed) => _random.Seed(stream, seed);
+    public void SeedRandom(int stream, long seed, string source = "RMULT") => _random.Seed(stream, seed, source);
+
+    public RandomSettings RandomSettings() => _random.Settings();
 
     /// <summary>
     /// Indicators sampled every <paramref name="interval"/> units of model time into <see cref="Series"/>

@@ -12,6 +12,9 @@ export function ExperimentsDocument() {
   const plan = useTebEditorStore((state) => state.experimentPlan);
   const result = useTebEditorStore((state) => state.experimentResult);
   const busy = useTebEditorStore((state) => state.experimentBusy);
+  const progress = useTebEditorStore((state) => state.experimentProgress);
+  const canCancel = useTebEditorStore((state) => Boolean(state.experimentCancellation));
+  const cancel = useTebEditorStore((state) => state.cancelExperiment);
   const setPlan = useTebEditorStore((state) => state.setExperimentPlan);
   const suggestPlan = useTebEditorStore((state) => state.suggestExperimentPlan);
   const runExperiment = useTebEditorStore((state) => state.runExperiment);
@@ -38,10 +41,23 @@ export function ExperimentsDocument() {
             onClick={() => void runExperiment()}
           />
           <IconButton label="Выгрузить CSV" title="Сохранить результаты для Excel" disabled={!result} onClick={exportExperiment} />
+          {busy && (
+            <button className="icon-button" disabled={!canCancel} onClick={cancel}>
+              {canCancel ? 'Отменить серию' : 'Завершается текущий прогон…'}
+            </button>
+          )}
         </div>
       </div>
 
       <div className="experiments-document__body">
+        {busy && progress && (
+          <div className="experiment-progress" role="status">
+            <progress aria-label="Ход серии" value={progress.completed} max={progress.total} />
+            <span>
+              Выполнено {progress.completed} из {progress.total}. Осталось {progress.total - progress.completed}.
+            </span>
+          </div>
+        )}
         <section className="experiment-card" aria-label="Факторы">
           <header>
             <h3>Факторы</h3>

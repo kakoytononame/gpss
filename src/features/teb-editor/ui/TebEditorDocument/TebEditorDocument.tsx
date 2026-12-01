@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import type { SourceKind, SyncStatus, TabId } from '../../../../shared/types/teb';
+import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
 import { visibleTabsForType } from '../../model/constants';
+import { selectEditorSourceIssue } from '../../store/generationSources';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { EditorTabs } from '../EditorTabs/EditorTabs';
 import { GeneralTab } from '../tabs/GeneralTab';
@@ -93,6 +95,9 @@ export function TebEditorDocument() {
   const syncMessage = useTebEditorStore((state) => state.syncMessage);
   const loadError = useTebEditorStore((state) => state.loadError);
   const closeDocument = useTebEditorStore((state) => state.closeDocument);
+  const issue = useTebEditorStore(selectEditorSourceIssue);
+  const generateModelText = useTebEditorStore((state) => state.generateModelText);
+  const projectBusy = useTebEditorStore((state) => state.projectBusy);
   const [windowState, setWindowState] = useState<WindowState>('normal');
 
   const titlePrefix = mode === 'instance' ? 'Экземпляр тэба' : 'Класс тэба';
@@ -139,6 +144,22 @@ export function TebEditorDocument() {
           </div>
 
           <EditorTabs visibleTabs={visibleTabsForType(teb?.type)} activeTab={activeTab} onSelect={setActiveTab} />
+
+          {issue ? (
+            <div className="scheme-source-controls">
+              <p id="teb-source-issue" className={issue.type === 'error' ? 'is-error' : ''}>
+                {issue.description}
+              </p>
+              <div className="scheme-source-controls__actions">
+                <IconButton
+                  label="Перепроверить схему"
+                  title="Сгенерировать и проверить модель ещё раз"
+                  onClick={() => void generateModelText()}
+                  disabled={projectBusy}
+                />
+              </div>
+            </div>
+          ) : null}
 
           <section className="editor-content" role="tabpanel">
             {loading && !teb ? <div className="loading-panel">Загрузка...</div> : TAB_PANELS[activeTab]()}

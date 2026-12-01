@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import undoIcon from '../../../../shared/assets/icons/undo.png';
 import redoIcon from '../../../../shared/assets/icons/redo.png';
 import zoomInIcon from '../../../../shared/assets/icons/zoom-in.png';
@@ -5,6 +6,8 @@ import zoomOutIcon from '../../../../shared/assets/icons/zoom-out.png';
 import zoomResetIcon from '../../../../shared/assets/icons/zoom-reset.png';
 import saveIcon from '../../../../shared/assets/icons/save.png';
 import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
+import { sourceRange } from '../../model/gpssSyntax';
+import { selectEditorSourceIssue } from '../../store/generationSources';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 
 export function GpssModelTab() {
@@ -18,6 +21,17 @@ export function GpssModelTab() {
   const zoomOutModel = useTebEditorStore((state) => state.zoomOutModel);
   const resetModelZoom = useTebEditorStore((state) => state.resetModelZoom);
   const validateModel = useTebEditorStore((state) => state.validateModel);
+  const issue = useTebEditorStore(selectEditorSourceIssue);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!issue?.source?.SourceLine || issue.source.PortDirection || !textarea.current) return;
+    const editor = textarea.current;
+    const [start, end] = sourceRange(editor.value, issue.source.SourceLine, issue.source.Operand ?? undefined);
+    editor.focus();
+    editor.setSelectionRange(start, end);
+    editor.scrollTop = Math.max(0, (issue.source.SourceLine - 3) * parseFloat(getComputedStyle(editor).lineHeight));
+  }, [issue]);
 
   return (
     <div className="model-panel">
@@ -37,6 +51,9 @@ export function GpssModelTab() {
         </div>
       </div>
       <textarea
+        ref={textarea}
+        aria-label="Модель ТЭБа GPSS"
+        aria-describedby={issue ? 'teb-source-issue' : undefined}
         className="gpss-textarea"
         style={{ fontSize: `${modelFontSize}px` }}
         spellCheck={false}

@@ -24,5 +24,7 @@ public sealed class SourceStatement
 
 public sealed record TranslationError(int Line, string Message)
 {
+    public string? Operand { get; init; }
+
     public override string ToString() => Line > 0 ? $"Строка {Line}: {Message}" : Message;
 }

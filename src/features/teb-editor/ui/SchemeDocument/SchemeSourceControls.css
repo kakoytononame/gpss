@@ -1,0 +1,25 @@
+.scheme-source-controls {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+  font-size: 0.8rem;
+}
+
+.scheme-source-controls p {
+  margin: 0;
+  color: #854911;
+  overflow-wrap: anywhere;
+}
+
+.scheme-source-controls .is-error {
+  color: #961f2a;
+}
+
+.scheme-source-controls__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}

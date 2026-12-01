@@ -11,7 +11,21 @@ public sealed record GenerationMessage(string Severity, string Message, string? 
     public const string Error = "error";
     public const string Warning = "warning";
     public const string Info = "info";
+
+    public GenerationSource? Source { get; init; }
+    public int? Line { get; init; }
 }
+
+public sealed record GenerationSource(
+    IReadOnlyList<string> SchemePath,
+    string? NodeId = null,
+    string? LinkId = null,
+    int? PortId = null,
+    string? PortDirection = null,
+    int? SourceLine = null,
+    string? Operand = null);
+
+public sealed record GeneratedLineSource(int Line, IReadOnlyList<GenerationSource> Sources);
 
 public sealed record GeneratedNodeMetric(string NodeId, IReadOnlyList<string> SchemePath, string Kind, string Entity, string Source);
 
@@ -20,6 +34,7 @@ public sealed class GenerationResult
     public required string Text { get; init; }
     public required IReadOnlyList<GenerationMessage> Messages { get; init; }
     public IReadOnlyList<GeneratedNodeMetric> NodeMetrics { get; init; } = [];
+    public IReadOnlyList<GeneratedLineSource> LineSources { get; init; } = [];
 
     /// <summary>Number of lines produced by the generator (not written by the user).</summary>
     public int GeneratedLines { get; init; }
@@ -40,6 +55,7 @@ public sealed class ModelGenerator
     private readonly List<GenerationMessage> _messages = [];
     private readonly List<FlatTeb> _tebs = [];
     private readonly List<Scope> _scopes = [];
+    private readonly Dictionary<TebScheme, Scope> _schemeScopes = [];
     private readonly Dictionary<TebScheme, (TebScheme Parent, TebNode Composite)> _parents = [];
     private readonly HashSet<string> _usedNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(FlatTeb, int), string> _entryLabels = [];
@@ -70,12 +86,12 @@ public sealed class ModelGenerator
             teb.Corrector = CreateCorrector(teb);
         }
 
-        var lines = new List<string>
+        var lines = new List<EmittedLine>
         {
-            Separator,
-            $"* Имитационная модель: «{modelName}»",
-            Separator,
-            string.Empty,
+            new(Separator),
+            new($"* Имитационная модель: «{modelName}»"),
+            new(Separator),
+            new(string.Empty),
         };
         _generatedLines += 4;
 
@@ -90,16 +106,31 @@ public sealed class ModelGenerator
         }
 
         MoveControlStatementsToEnd(lines);
-        var text = string.Join("\n", RemoveJumpsToNextLine(lines)).TrimEnd() + "\n";
+        var finalLines = RemoveJumpsToNextLine(lines)
+            .SelectMany(line => line.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(text => line with { Text = text }))
+            .ToList();
+        while (finalLines.Count > 0 && string.IsNullOrWhiteSpace(finalLines[^1].Text))
+        {
+            finalLines.RemoveAt(finalLines.Count - 1);
+        }
+
+        var text = string.Join("\n", finalLines.Select(line => line.Text)).TrimEnd() + "\n";
+        var lineSources = finalLines.Select((line, index) => new GeneratedLineSource(index + 1, line.Sources ?? []))
+            .Where(line => line.Sources.Count > 0).ToArray();
         var model = Translator.Translate(text);
-        Validate(text, model);
-        return new GenerationResult { Text = text, Messages = _messages, GeneratedLines = _generatedLines, NodeMetrics = CollectNodeMetrics(model) };
+        Validate(finalLines, model);
+        return new GenerationResult
+        {
+            Text = text, Messages = _messages, GeneratedLines = _generatedLines,
+            NodeMetrics = CollectNodeMetrics(model), LineSources = lineSources,
+        };
     }
 
     // ----------------------------------------------------------------- collection
 
     private void Collect(TebScheme scheme, Scope scope)
     {
+        _schemeScopes[scheme] = scope;
         foreach (var node in scheme.Nodes)
         {
             switch (node.Kind)
@@ -170,7 +201,7 @@ public sealed class ModelGenerator
                 {
                     foreach (var target in ResolveTargets(teb.Scheme, link.ToNodeId, link.ToPortId, 0))
                     {
-                        targeted.Add(target);
+                        targeted.Add((target.Teb, target.Input));
                     }
                 }
             }
@@ -191,7 +222,7 @@ public sealed class ModelGenerator
                         var first = teb.Lines.FirstOrDefault(line => line.IsBlock);
                         if (first is null)
                         {
-                            Error(teb, "Вход связан с первым блоком, но в модели ТЭБа нет блоков.");
+                            Error(teb, "Вход связан с первым блоком, но в модели ТЭБа нет блоков.", NodeSource(teb, input.Id, "input"));
                             _entryLabels[(teb, input.Id)] = teb.Prefix + "noBlocks";
                         }
                         else if (first.Label is not null)
@@ -211,13 +242,13 @@ public sealed class ModelGenerator
                     case ConnectedBlockModes.Label when !string.IsNullOrEmpty(input.Label):
                         if (!teb.LocalLabels.Contains(input.Label))
                         {
-                            Error(teb, $"Метка входа «{input.Label}» не найдена в модели ТЭБа.");
+                            Error(teb, $"Метка входа «{input.Label}» не найдена в модели ТЭБа.", NodeSource(teb, input.Id, "input"));
                         }
 
                         _entryLabels[(teb, input.Id)] = teb.Prefix + input.Label;
                         break;
                     default:
-                        Error(teb, $"Для входа №{input.Id} не задан связанный блок.");
+                        Error(teb, $"Для входа №{input.Id} не задан связанный блок.", NodeSource(teb, input.Id, "input"));
                         _entryLabels[(teb, input.Id)] = teb.Prefix + "input" + input.Id.ToString(CultureInfo.InvariantCulture);
                         break;
                 }
@@ -233,9 +264,9 @@ public sealed class ModelGenerator
             .Select(item => item.link);
 
     /// <summary>Elementary TEB inputs reached through a connection, crossing composite TEB boundaries.</summary>
-    private List<(FlatTeb Teb, int Input)> ResolveTargets(TebScheme scheme, string nodeId, int portId, int depth)
+    private List<ResolvedInput> ResolveTargets(TebScheme scheme, string nodeId, int portId, int depth)
     {
-        var result = new List<(FlatTeb, int)>();
+        var result = new List<ResolvedInput>();
         if (depth > 32)
         {
             return result;
@@ -250,7 +281,7 @@ public sealed class ModelGenerator
             {
                 foreach (var link in LinksFrom(parent.Parent, parent.Composite.Id, boundary.DefinitionId))
                 {
-                    result.AddRange(ResolveTargets(parent.Parent, link.ToNodeId, link.ToPortId, depth + 1));
+                    result.AddRange(FollowLink(parent.Parent, link, depth + 1));
                 }
             }
 
@@ -260,9 +291,9 @@ public sealed class ModelGenerator
         switch (node.Kind)
         {
             case TebKinds.Simple:
-                if (_tebs.FirstOrDefault(teb => teb.Node == node) is { } target)
+                if (_tebs.FirstOrDefault(teb => teb.Scheme == scheme && teb.Node == node) is { } target)
                 {
-                    result.Add((target, portId));
+                    result.Add(new ResolvedInput(target, portId, []));
                 }
 
                 break;
@@ -271,7 +302,7 @@ public sealed class ModelGenerator
                 {
                     foreach (var link in node.Child.Links.Where(link => link.FromNodeId == boundary.Id))
                     {
-                        result.AddRange(ResolveTargets(node.Child, link.ToNodeId, link.ToPortId, depth + 1));
+                        result.AddRange(FollowLink(node.Child, link, depth + 1));
                     }
                 }
 
@@ -281,37 +312,42 @@ public sealed class ModelGenerator
         return result;
     }
 
+    private IEnumerable<ResolvedInput> FollowLink(TebScheme scheme, TebLink link, int depth) =>
+        ResolveTargets(scheme, link.ToNodeId, link.ToPortId, depth)
+            .Select(target => target with { Links = [LinkSource(scheme, link), .. target.Links] });
+
     private void ResolveOutputs(FlatTeb teb)
     {
         for (var index = 0; index < teb.Node.Outputs.Count; index++)
         {
             var port = teb.Node.Outputs[index];
             var output = new Output(teb, port, index + 1);
+            var portSource = NodeSource(teb, port.Id, "output");
             foreach (var link in LinksFrom(teb.Scheme, teb.Node.Id, port.Id))
             {
-                var targets = ResolveTargets(teb.Scheme, link.ToNodeId, link.ToPortId, 0);
+                var targets = FollowLink(teb.Scheme, link, 0).ToList();
                 if (targets.Count == 0)
                 {
-                    Warn(teb, $"Связь выхода №{index + 1} не ведёт ко входу элементарного ТЭБа и пропущена.");
+                    Warn(teb, $"Связь выхода №{index + 1} не ведёт ко входу элементарного ТЭБа и пропущена.", LinkSource(teb.Scheme, link));
                 }
 
                 foreach (var target in targets)
                 {
-                    var entry = _entryLabels.GetValueOrDefault(target, target.Teb.Prefix + "input");
+                    var entry = _entryLabels.GetValueOrDefault((target.Teb, target.Input), target.Teb.Prefix + "input");
                     if (!string.IsNullOrWhiteSpace(link.GpssText))
                     {
-                        var fragment = new ConnectionFragment(++_connectionCounter, link, entry, target.Teb, teb.Scope);
+                        var fragment = new ConnectionFragment(++_connectionCounter, link, entry, target.Teb, teb.Scope, target.Links[0]);
                         output.Fragments.Add(fragment);
                         entry = fragment.EntryLabel;
                     }
 
-                    output.Targets.Add(new OutputTarget(target.Teb, entry, link.Probability));
+                    output.Targets.Add(new OutputTarget(target.Teb, entry, link.Probability, target.Links));
                 }
             }
 
             if (port.ConnectionsLimit > 0 && output.Targets.Count > port.ConnectionsLimit)
             {
-                Error(teb, $"У выхода №{index + 1} {output.Targets.Count} соединений при ограничении {port.ConnectionsLimit}.");
+                Error(teb, $"У выхода №{index + 1} {output.Targets.Count} соединений при ограничении {port.ConnectionsLimit}.", portSource);
             }
 
             var needsDispatch = output.Targets.Count > 1 || port.TransferMode == TransferModes.CustomModel;
@@ -319,13 +355,13 @@ public sealed class ModelGenerator
             {
                 if (string.IsNullOrEmpty(port.Label))
                 {
-                    Error(teb, $"Для выхода №{index + 1} не задана метка фиктивного блока.");
+                    Error(teb, $"Для выхода №{index + 1} не задана метка фиктивного блока.", portSource);
                 }
                 else
                 {
                     if (!teb.ReferencedNames.Contains(port.Label))
                     {
-                        Warn(teb, $"Метка выхода «{port.Label}» не используется в модели ТЭБа.");
+                        Warn(teb, $"Метка выхода «{port.Label}» не используется в модели ТЭБа.", portSource);
                     }
 
                     output.LabelTarget = output.Targets.Count == 1 && !needsDispatch ? output.Targets[0].Entry : output.DispatchLabel;
@@ -334,12 +370,12 @@ public sealed class ModelGenerator
             }
             else if (port.Mode != ConnectedBlockModes.LastBlock)
             {
-                Error(teb, $"Для выхода №{index + 1} не задан фиктивный блок.");
+                Error(teb, $"Для выхода №{index + 1} не задан фиктивный блок.", portSource);
             }
 
             if (output.Targets.Count == 0)
             {
-                Warn(teb, $"Выход №{index + 1} не соединён ни с одним ТЭБом: транзакты будут уничтожены.");
+                Warn(teb, $"Выход №{index + 1} не соединён ни с одним ТЭБом: транзакты будут уничтожены.", portSource);
             }
 
             _outputs.Add(output);
@@ -435,29 +471,30 @@ public sealed class ModelGenerator
 
     // ----------------------------------------------------------------- emission
 
-    private void EmitScope(Scope scope, List<string> lines)
+    private void EmitScope(Scope scope, List<EmittedLine> lines)
     {
         if (scope.Composite is not null)
         {
-            lines.Add($"* ТЭБ «{scope.Header}»");
+            lines.Add(new($"* ТЭБ «{scope.Header}»", [new GenerationSource(scope.Parent!.Path, NodeId: scope.Composite.Id)], scope.Header));
             _generatedLines++;
         }
 
         foreach (var data in scope.DataTebs)
         {
-            lines.Add($"* ТЭБ «{data.Header}»");
+            var source = new GenerationSource(scope.Path, NodeId: data.Id);
+            lines.Add(new($"* ТЭБ «{data.Header}»", [source], data.Header));
             var corrector = new NameCorrector(scope.Prefix, new HashSet<string>(), new Dictionary<string, string>(), scope.VisibleDataNames(), ParameterValues(scope.Parameters, data.Parameters));
             foreach (var entity in data.Entities)
             {
-                lines.AddRange(DefineEntity(entity, scope.Prefix + entity.Name, corrector, data));
+                lines.AddRange(DefineEntity(entity, scope.Prefix + entity.Name, corrector, data, source));
             }
 
-            lines.Add(string.Empty);
+            lines.Add(new(string.Empty));
             _generatedLines += 2;
         }
     }
 
-    private IEnumerable<string> DefineEntity(DataEntity entity, string name, NameCorrector corrector, TebNode owner)
+    private IEnumerable<EmittedLine> DefineEntity(DataEntity entity, string name, NameCorrector corrector, TebNode owner, GenerationSource source)
     {
         string Value() => corrector.CorrectExpression(entity.Value ?? string.Empty);
         var result = new List<string>();
@@ -511,7 +548,7 @@ public sealed class ModelGenerator
                 var points = entity.Points ?? [];
                 if (points.Count == 0)
                 {
-                    _messages.Add(new GenerationMessage(GenerationMessage.Error, $"У функции {entity.Name} не заданы точки.", owner.Id, owner.Header));
+                    _messages.Add(new GenerationMessage(GenerationMessage.Error, $"У функции {entity.Name} не заданы точки.", owner.Id, owner.Header) { Source = source });
                     break;
                 }
 
@@ -523,30 +560,50 @@ public sealed class ModelGenerator
         }
 
         _generatedLines += result.Count;
-        return result;
+        return result.Select(line => new EmittedLine(line, [source], owner.Header));
     }
 
-    private void EmitTeb(FlatTeb teb, List<string> lines)
+    private void EmitTeb(FlatTeb teb, List<EmittedLine> lines)
     {
         var corrector = teb.Corrector!;
-        lines.Add($"* ТЭБ «{teb.Node.Header}»");
+        var source = NodeSource(teb);
+        lines.Add(new($"* ТЭБ «{teb.Node.Header}»", [source], teb.Node.Header));
         _generatedLines++;
 
         foreach (var entity in teb.Node.Entities)
         {
-            lines.AddRange(DefineEntity(entity, corrector.Entity(entity.Name), corrector, teb.Node));
+            lines.AddRange(DefineEntity(entity, corrector.Entity(entity.Name), corrector, teb.Node, source));
         }
 
-        foreach (var line in teb.Lines)
+        for (var index = 0; index < teb.Lines.Count; index++)
         {
-            lines.Add(CorrectMetricLine(teb, line, corrector));
+            var line = teb.Lines[index];
+            var corrected = CorrectMetricLine(teb, line, corrector);
+            var origins = new List<GenerationSource> { source with { SourceLine = index + 1 } };
+            foreach (var output in teb.Outputs)
+            {
+                if (output.Port.Label is not { Length: > 0 } label || output.LabelTarget is null)
+                {
+                    continue;
+                }
+
+                for (var operand = 0; operand < line.Operands.Count; operand++)
+                {
+                    if (label.Equals(line.Operands[operand], StringComparison.OrdinalIgnoreCase) && output.LabelTarget == corrected.Operands[operand])
+                    {
+                        origins.AddRange(output.Targets.SelectMany(target => target.Links));
+                    }
+                }
+            }
+
+            lines.Add(new(corrected.Render(), origins.Distinct().ToArray(), teb.Node.Header));
         }
 
         var lastOutput = teb.Outputs.FirstOrDefault(output => output.Port.Mode == ConnectedBlockModes.LastBlock && output.Targets.Count > 0);
         if (lastOutput is null && teb.Lines.LastOrDefault(line => line.IsBlock) is { } lastBlock && !EndsFlow(lastBlock))
         {
             // Transactions must not fall through into the next TEB of the assembled text.
-            lines.Add("TERMINATE");
+            lines.Add(new("TERMINATE", [source], teb.Node.Header));
             _generatedLines++;
         }
 
@@ -563,7 +620,7 @@ public sealed class ModelGenerator
             }
         }
 
-        lines.Add(string.Empty);
+        lines.Add(new(string.Empty));
         _generatedLines++;
 
         foreach (var fragment in teb.Outputs.SelectMany(output => output.Fragments))
@@ -582,7 +639,7 @@ public sealed class ModelGenerator
         _ => null,
     };
 
-    private static string CorrectMetricLine(FlatTeb teb, StatementLine line, NameCorrector corrector)
+    private static StatementLine CorrectMetricLine(FlatTeb teb, StatementLine line, NameCorrector corrector)
     {
         var corrected = corrector.Correct(line);
         if (MetricKind(corrected.Operation) is { } kind && line.Operands.FirstOrDefault() is { Length: > 0 } source)
@@ -592,7 +649,7 @@ public sealed class ModelGenerator
             teb.MetricReferences.Add(new MetricReference(kind, entity, source));
         }
 
-        return corrected.Render();
+        return corrected;
     }
 
     private IReadOnlyList<GeneratedNodeMetric> CollectNodeMetrics(GpssModel model)
@@ -695,37 +752,40 @@ public sealed class ModelGenerator
     }
 
     /// <summary>Transition code of an output (manual 3.15.1, "Описание режима перехода транзакта").</summary>
-    private void EmitTransition(Output output, List<string> lines, bool labelled)
+    private void EmitTransition(Output output, List<EmittedLine> lines, bool labelled)
     {
         var targets = output.Targets;
         var label = labelled ? output.DispatchLabel + " " : string.Empty;
+        var source = NodeSource(output.Teb, output.Port.Id, "output");
         if (targets.Count == 0)
         {
-            lines.Add($"{label}TERMINATE");
+            lines.Add(new($"{label}TERMINATE", [source], output.Teb.Node.Header));
             _generatedLines++;
             return;
         }
 
         if (labelled)
         {
-            lines.Add($"* Выход №{output.Index}");
+            lines.Add(new($"* Выход №{output.Index}", [source], output.Teb.Node.Header));
             _generatedLines++;
         }
 
-        var emitted = new List<string>();
+        var emitted = new List<EmittedLine>();
+        EmittedLine Transition(string text, params OutputTarget[] routes) =>
+            new(text, [.. routes.SelectMany(route => route.Links).Distinct(), source], output.Teb.Node.Header);
         switch (output.Port.TransferMode)
         {
             case TransferModes.FirstAvailable when targets.Count > 1:
                 // Each TRANSFER BOTH tries its target and otherwise passes on to the next one.
                 for (var i = 0; i < targets.Count - 2; i++)
                 {
-                    emitted.Add($"TRANSFER BOTH,{targets[i].Entry},{output.DispatchLabel}_{i + 2}");
+                    emitted.Add(Transition($"TRANSFER BOTH,{targets[i].Entry},{output.DispatchLabel}_{i + 2}", targets[i]));
                 }
 
-                emitted.Add($"TRANSFER BOTH,{targets[^2].Entry},{targets[^1].Entry}");
+                emitted.Add(Transition($"TRANSFER BOTH,{targets[^2].Entry},{targets[^1].Entry}", targets[^2], targets[^1]));
                 for (var i = 1; i < emitted.Count; i++)
                 {
-                    emitted[i] = $"{output.DispatchLabel}_{i + 1} {emitted[i]}";
+                    emitted[i] = emitted[i] with { Text = $"{output.DispatchLabel}_{i + 1} {emitted[i].Text}" };
                 }
 
                 break;
@@ -736,29 +796,30 @@ public sealed class ModelGenerator
                 for (var i = 0; i < targets.Count - 1; i++)
                 {
                     var fraction = remaining <= 0 ? 0 : probabilities[i] / remaining;
-                    emitted.Add($"TRANSFER {Format(fraction)},,{targets[i].Entry}");
+                    emitted.Add(Transition($"TRANSFER {Format(fraction)},,{targets[i].Entry}", targets[i]));
                     remaining -= probabilities[i];
                 }
 
-                emitted.Add($"TRANSFER ,{targets[^1].Entry}");
+                emitted.Add(Transition($"TRANSFER ,{targets[^1].Entry}", targets[^1]));
                 break;
             }
             case TransferModes.CustomModel:
             {
                 var corrector = output.Teb.Corrector!;
-                emitted.AddRange(StatementLine.ParseText(output.Port.GpssText).Select(line => CorrectMetricLine(output.Teb, line, corrector)));
-                emitted.Add($"TRANSFER ,{targets[0].Entry}");
+                emitted.AddRange(StatementLine.ParseText(output.Port.GpssText).Select((line, index) =>
+                    new EmittedLine(CorrectMetricLine(output.Teb, line, corrector).Render(), [source with { SourceLine = index + 1 }], output.Teb.Node.Header)));
+                emitted.Add(Transition($"TRANSFER ,{targets[0].Entry}", targets[0]));
                 break;
             }
             default:
-                emitted.AddRange(targets.Skip(1).Select(target => $"SPLIT 1,{target.Entry}"));
-                emitted.Add($"TRANSFER ,{targets[0].Entry}");
+                emitted.AddRange(targets.Skip(1).Select(target => Transition($"SPLIT 1,{target.Entry}", target)));
+                emitted.Add(Transition($"TRANSFER ,{targets[0].Entry}", targets[0]));
                 break;
         }
 
         if (labelled)
         {
-            emitted[0] = label + emitted[0];
+            emitted[0] = emitted[0] with { Text = label + emitted[0].Text };
         }
 
         lines.AddRange(emitted);
@@ -777,23 +838,23 @@ public sealed class ModelGenerator
         return given.Select(value => value / total).ToArray();
     }
 
-    private void EmitFragment(ConnectionFragment fragment, List<string> lines)
+    private void EmitFragment(ConnectionFragment fragment, List<EmittedLine> lines)
     {
-        lines.Add($"* Соединение «{fragment.Link.Description ?? string.Empty}»");
+        lines.Add(new($"* Соединение «{fragment.Link.Description ?? string.Empty}»", [fragment.Source]));
         var prefix = $"connection{fragment.Number}_";
         var source = StatementLine.ParseText(fragment.Link.GpssText);
         var labels = source.Where(line => line.Label is not null && line.Operation is not null && !OperandKinds.LabelIsEntity(line.Operation))
             .Select(line => line.Label!).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var corrector = new NameCorrector(prefix, labels, new Dictionary<string, string>(), fragment.Target.Scope.VisibleDataNames(), fragment.Scope.Parameters);
         var first = true;
-        foreach (var line in source)
+        for (var index = 0; index < source.Count; index++)
         {
-            var corrected = corrector.Correct(line);
+            var corrected = corrector.Correct(source[index]);
             if (first && corrected.IsBlock)
             {
                 if (corrected.Label is not null)
                 {
-                    lines.Add($"{fragment.EntryLabel} TRANSFER ,{corrected.Label}");
+                    lines.Add(new($"{fragment.EntryLabel} TRANSFER ,{corrected.Label}", [fragment.Source]));
                 }
                 else
                 {
@@ -803,19 +864,19 @@ public sealed class ModelGenerator
                 first = false;
             }
 
-            lines.Add(corrected.Render());
+            lines.Add(new(corrected.Render(), [fragment.Source with { SourceLine = index + 1 }]));
         }
 
         if (first)
         {
-            lines.Add($"{fragment.EntryLabel} TRANSFER ,{fragment.TargetEntry}");
+            lines.Add(new($"{fragment.EntryLabel} TRANSFER ,{fragment.TargetEntry}", [fragment.Source]));
         }
         else
         {
-            lines.Add($"TRANSFER ,{fragment.TargetEntry}");
+            lines.Add(new($"TRANSFER ,{fragment.TargetEntry}", [fragment.Source]));
         }
 
-        lines.Add(string.Empty);
+        lines.Add(new(string.Empty));
         _generatedLines += 3;
     }
 
@@ -823,12 +884,12 @@ public sealed class ModelGenerator
     /// Control statements (START, RESET, ...) written in TEB models run the simulation; GPSS Studio places
     /// them after the whole model, keeping their relative order.
     /// </summary>
-    private static void MoveControlStatementsToEnd(List<string> lines)
+    private static void MoveControlStatementsToEnd(List<EmittedLine> lines)
     {
-        var control = new List<string>();
+        var control = new List<EmittedLine>();
         for (var i = 0; i < lines.Count; i++)
         {
-            var line = StatementLine.Parse(lines[i]);
+            var line = StatementLine.Parse(lines[i].Text);
             if (line.Operation is not null && line.Label is null && ControlCommands.Contains(line.Operation))
             {
                 control.Add(lines[i]);
@@ -838,23 +899,23 @@ public sealed class ModelGenerator
 
         if (control.Count > 0)
         {
-            while (lines.Count > 0 && lines[^1].Length == 0)
+            while (lines.Count > 0 && lines[^1].Text.Length == 0)
             {
                 lines.RemoveAt(lines.Count - 1);
             }
 
-            lines.Add(string.Empty);
+            lines.Add(new(string.Empty));
             lines.AddRange(control);
         }
     }
 
     /// <summary>An unlabelled "TRANSFER ,X" directly followed by the block labelled X is redundant.</summary>
-    private static List<string> RemoveJumpsToNextLine(List<string> lines)
+    private static List<EmittedLine> RemoveJumpsToNextLine(List<EmittedLine> lines)
     {
-        var result = new List<string>(lines.Count);
+        var result = new List<EmittedLine>(lines.Count);
         for (var i = 0; i < lines.Count; i++)
         {
-            var line = StatementLine.Parse(lines[i]);
+            var line = StatementLine.Parse(lines[i].Text);
             if (line is { Label: null, Operation: "TRANSFER", Operands: [{ Length: 0 }, var target] } && NextStatement(lines, i + 1)?.Label is { } next
                 && next.Equals(target, StringComparison.OrdinalIgnoreCase))
             {
@@ -867,11 +928,11 @@ public sealed class ModelGenerator
         return result;
     }
 
-    private static StatementLine? NextStatement(List<string> lines, int start)
+    private static StatementLine? NextStatement(List<EmittedLine> lines, int start)
     {
         for (var i = start; i < lines.Count; i++)
         {
-            var line = StatementLine.Parse(lines[i]);
+            var line = StatementLine.Parse(lines[i].Text);
             if (line.Operation is not null)
             {
                 return line;
@@ -882,36 +943,42 @@ public sealed class ModelGenerator
     }
 
     /// <summary>The generated text is translated to report syntax errors with their TEB.</summary>
-    private void Validate(string text, GpssModel model)
+    private void Validate(List<EmittedLine> lines, GpssModel model)
     {
-        var lines = text.Split('\n');
         foreach (var error in model.Errors)
         {
-            var teb = error.Line > 0 ? OwningTeb(lines, error.Line) : null;
-            _messages.Add(new GenerationMessage(GenerationMessage.Error, $"Строка {error.Line} сгенерированного текста: {error.Message}", null, teb));
-        }
-    }
-
-    private static string? OwningTeb(string[] lines, int lineNumber)
-    {
-        for (var i = Math.Min(lineNumber, lines.Length) - 1; i >= 0; i--)
-        {
-            if (lines[i].StartsWith("* ТЭБ «", StringComparison.Ordinal))
+            var line = error.Line > 0 && error.Line <= lines.Count ? lines[error.Line - 1] : null;
+            var source = line?.Sources?.FirstOrDefault();
+            if (source is not null)
             {
-                return lines[i]["* ТЭБ «".Length..].TrimEnd('»');
+                source = source with { Operand = error.Operand };
             }
-        }
 
-        return null;
+            _messages.Add(new GenerationMessage(GenerationMessage.Error, $"Строка {error.Line} сгенерированного текста: {error.Message}", Teb: line?.Owner)
+            {
+                Source = source, Line = error.Line > 0 ? error.Line : null,
+            });
+        }
     }
 
     private static string Format(double value) => value.ToString("0.###############", CultureInfo.InvariantCulture);
 
-    private void Warn(FlatTeb teb, string message) => _messages.Add(new GenerationMessage(GenerationMessage.Warning, message, teb.Node.Id, teb.Node.Header));
+    private static GenerationSource NodeSource(FlatTeb teb, int? portId = null, string? direction = null) =>
+        new(teb.Scope.Path, NodeId: teb.Node.Id, PortId: portId, PortDirection: direction);
 
-    private void Error(FlatTeb teb, string message) => _messages.Add(new GenerationMessage(GenerationMessage.Error, message, teb.Node.Id, teb.Node.Header));
+    private GenerationSource LinkSource(TebScheme scheme, TebLink link) => new(_schemeScopes[scheme].Path, LinkId: link.Id);
+
+    private void Warn(FlatTeb teb, string message, GenerationSource? source = null) =>
+        _messages.Add(new GenerationMessage(GenerationMessage.Warning, message, teb.Node.Id, teb.Node.Header) { Source = source ?? NodeSource(teb) });
+
+    private void Error(FlatTeb teb, string message, GenerationSource source) =>
+        _messages.Add(new GenerationMessage(GenerationMessage.Error, message, teb.Node.Id, teb.Node.Header) { Source = source });
 
     // ----------------------------------------------------------------- model
+
+    private sealed record EmittedLine(string Text, IReadOnlyList<GenerationSource>? Sources = null, string? Owner = null);
+
+    private sealed record ResolvedInput(FlatTeb Teb, int Input, IReadOnlyList<GenerationSource> Links);
 
     private sealed class Scope(Scope? parent, TebNode? composite, string prefix)
     {
@@ -990,15 +1057,16 @@ public sealed class ModelGenerator
         public string? LabelTarget { get; set; }
     }
 
-    private sealed record OutputTarget(FlatTeb Teb, string Entry, double Probability);
+    private sealed record OutputTarget(FlatTeb Teb, string Entry, double Probability, IReadOnlyList<GenerationSource> Links);
 
-    private sealed class ConnectionFragment(int number, TebLink link, string targetEntry, FlatTeb target, Scope scope)
+    private sealed class ConnectionFragment(int number, TebLink link, string targetEntry, FlatTeb target, Scope scope, GenerationSource source)
     {
         public int Number { get; } = number;
         public TebLink Link { get; } = link;
         public string TargetEntry { get; } = targetEntry;
         public FlatTeb Target { get; } = target;
         public Scope Scope { get; } = scope;
+        public GenerationSource Source { get; } = source;
         public string EntryLabel => $"connection{Number}_autoGenerated1_firstBlock";
     }
 }

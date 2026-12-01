@@ -4,6 +4,10 @@ import type { GenerationMessage, StudioProject } from '../../../../shared/types/
 import type { IssueItem, IssueType } from '../../../../shared/types/teb';
 import { withDocument } from '../../model/documents';
 import { instantiateLibraryTemplate } from '../../model/tebLibraries';
+import { latestCanvasDraft, latestDraft, removeDraft, writeDraft } from '../../model/projectDrafts';
+import { readWorkspaceSnapshot } from '../../../../shared/lib/storage';
+import { initialSchemeState } from './schemeSlice';
+import { rememberProject } from '../../model/projectHistory';
 import { normalizeProjectLibraries } from '../../../../shared/lib/libraryIdentity';
 import {
   applyDocumentToNode,
@@ -16,6 +20,7 @@ import {
   toSchemeView,
 } from '../../model/projectScheme';
 import { createHistory, historyAwareState, safeTabForDocument, syncFailureMessage } from '../helpers';
+import { sourceSelection } from '../generationSources';
 import { resetSimulationContext, schemeContentKey } from '../schemeReport';
 import { initialResultState } from './resultSlice';
 import type { ProjectSliceActions, ProjectSliceState, TebEditorStore } from '../types';
@@ -29,6 +34,8 @@ const SEVERITY_TYPES: Record<GenerationMessage['Severity'], IssueType> = {
 };
 
 export const initialProjectState: ProjectSliceState = {
+  pendingProjectDraft: null,
+  pendingCanvasDraft: null,
   projects: [],
   projectsLoading: false,
   project: null,
@@ -37,6 +44,9 @@ export const initialProjectState: ProjectSliceState = {
   projectDirty: false,
   projectBusy: false,
   generation: null,
+  generationIssueId: null,
+  modelTextTarget: null,
+  modelTextSourceReturn: null,
   generatedSchemeKey: null,
   editingNode: null,
   projectFormIndex: 0,
@@ -47,16 +57,19 @@ function currentModelIndex(project: StudioProject): number {
   return current >= 0 ? current : 0;
 }
 
-function generationIssues(messages: GenerationMessage[], modelName: string): IssueItem[] {
+function generationIssues(messages: GenerationMessage[], modelName: string, modelIndex: number): IssueItem[] {
   return messages.map((message, index) => ({
     id: `${GENERATION_ISSUE_PREFIX}${index}`,
     type: SEVERITY_TYPES[message.Severity] ?? 'info',
     description: message.Message,
     library: modelName,
     className: 'Генератор модели',
-    instance: message.Teb ?? 'Модель',
-    documentId: 'scheme',
+    instance: message.Teb ?? (message.Source?.LinkId ? 'Связь' : 'Модель'),
+    documentId: message.Source || !message.Line ? 'scheme' : 'model-text',
     sourceNodeId: message.NodeId ?? undefined,
+    source: message.Source ?? undefined,
+    generationModelIndex: modelIndex,
+    line: message.Line ?? undefined,
   }));
 }
 
@@ -79,11 +92,13 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
   const showSchemeLevel = (project: StudioProject, modelIndex: number, path: string[]) => {
     const scheme = schemeAtPath(project.Models[modelIndex], path);
     const view = scheme ? toSchemeView(scheme) : { nodes: [], links: [] };
-    set({ schemeNodes: view.nodes, schemeLinks: view.links, schemeSelection: null, schemePath: path, projectModelIndex: modelIndex });
+    set({ schemeNodes: view.nodes, schemeLinks: view.links, schemeSelection: null, schemeFocus: null, schemePath: path, projectModelIndex: modelIndex });
   };
 
   /** `keepLayout` leaves the open documents as they are (workspace restore). */
   const openLoadedProject = (project: StudioProject, message: string, keepLayout = false) => {
+    const apiUrl = get().apiBaseUrl;
+    if (!keepLayout) rememberProject(apiUrl, project.Id, project.Name);
     project = normalizeProjectLibraries(project);
     const modelIndex = currentModelIndex(project);
     const model = project.Models[modelIndex];
@@ -92,9 +107,15 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
       ...resetSimulationContext(state),
       project,
       projectDirty: false,
+      pendingProjectDraft: latestDraft(apiUrl, project.Id),
+      pendingCanvasDraft: null,
       linkInsertionHistory: [],
       projectBusy: false,
       generation: null,
+      generationIssueId: null,
+      modelTextTarget: null,
+      modelTextSourceReturn: null,
+      issues: state.issues.filter((issue) => issue.generationModelIndex === undefined),
       generatedSchemeKey: null,
       editingNode: null,
       projectFormIndex: 0,
@@ -114,6 +135,36 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
 
   return {
     ...initialProjectState,
+
+    resolveProjectDraft(restore) {
+      const { project, pendingProjectDraft: draft, apiBaseUrl } = get();
+      if (!draft || draft.project.Id !== project?.Id) return;
+      if (!restore) {
+        removeDraft(apiBaseUrl, project.Id, draft);
+        set({ pendingProjectDraft: null, syncMessage: 'Открыта серверная версия проекта.' });
+        return;
+      }
+      const restored = normalizeProjectLibraries(draft.project);
+      showSchemeLevel(restored, draft.modelIndex, draft.path);
+      set((state) => ({
+        ...resetSimulationContext(state),
+        pendingProjectDraft: null,
+        project: restored,
+        projectDirty: true,
+        generation: null,
+        generatedSchemeKey: null,
+        generationIssueId: null,
+        modelTextTarget: null,
+        modelTextSourceReturn: null,
+        issues: state.issues.filter((issue) => issue.generationModelIndex === undefined),
+        editingNode: null,
+        modelText: restored.Models[draft.modelIndex].ModelText ?? '',
+        activeDocument: 'scheme',
+        openDocuments: withDocument(state.openDocuments, 'scheme'),
+        syncMessage: 'Черновик восстановлен. Сохраните проект, чтобы записать его на сервер.',
+      }));
+      if (writeDraft(get())) removeDraft(apiBaseUrl, project.Id, draft, true);
+    },
 
     setProjectLibraries(libraries) {
       const { project } = get();
@@ -179,6 +230,7 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
     },
 
     async openProject(id, { keepLayout = false } = {}) {
+      if (get().project?.Id === id) writeDraft(get());
       set({ projectBusy: true, syncStatus: 'syncing', syncMessage: 'Открытие проекта...' });
       try {
         const project = await api().get(id);
@@ -189,10 +241,18 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
     },
 
     closeProject() {
+      const snapshot = readWorkspaceSnapshot();
+      const saved = snapshot?.projectId ? null : snapshot;
+      const view = initialSchemeState();
       set((state) => ({
         ...resetSimulationContext(state),
         ...initialProjectState,
         ...initialResultState,
+        ...view,
+        pendingCanvasDraft: latestCanvasDraft(state.apiBaseUrl),
+        schemeNodes: saved?.schemeNodes ?? view.schemeNodes,
+        schemeLinks: saved?.schemeLinks ?? view.schemeLinks,
+        modelText: saved?.modelText ?? state.exampleModelText ?? '',
         projects: state.projects,
         simulationReport: null,
         simulationMonitoring: null,
@@ -200,7 +260,6 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
         syncStatus: 'saved',
         syncMessage: 'Проект закрыт.',
       }));
-      get().resetScheme();
     },
 
     async saveProject() {
@@ -213,13 +272,15 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
 
       set({ projectBusy: true, syncStatus: 'syncing', syncMessage: 'Сохранение проекта...' });
       try {
-        await api().save({ ...project, Models: project.Models.map((model, index) => ({ ...model, IsCurrent: index === projectModelIndex })) });
+        const saved = await api().save({ ...project, Models: project.Models.map((model, index) => ({ ...model, IsCurrent: index === projectModelIndex })) });
         const current = get();
         if (current.project?.Id !== project.Id) return;
         const changed = current.project !== project || current.schemeNodes !== schemeNodes || current.schemeLinks !== schemeLinks;
+        if (!changed) removeDraft(current.apiBaseUrl, project.Id);
         set({
           projectBusy: false,
           projectDirty: changed,
+          project: { ...current.project, UpdatedAt: saved.UpdatedAt ?? current.project.UpdatedAt },
           syncStatus: 'saved',
           syncMessage: changed ? 'Версия проекта сохранена. Есть более новые изменения.' : `Проект «${project.Name}» сохранён.`,
         });
@@ -235,6 +296,13 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
         await api().remove(id);
         if (get().project?.Id === id) {
           get().closeProject();
+        }
+        rememberProject(get().apiBaseUrl, id);
+        for (let draft = latestDraft(get().apiBaseUrl, id); draft;) {
+          removeDraft(get().apiBaseUrl, id, draft);
+          const next = latestDraft(get().apiBaseUrl, id);
+          if (next?.key === draft.key) break;
+          draft = next;
         }
 
         set({ projectBusy: false, syncStatus: 'saved', syncMessage: 'Проект удалён.' });
@@ -261,6 +329,10 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
         ...resetSimulationContext(state),
         modelText: model.ModelText ?? '',
         generation: null,
+        generationIssueId: null,
+        modelTextTarget: null,
+        modelTextSourceReturn: null,
+        issues: state.issues.filter((issue) => issue.generationModelIndex === undefined),
         generatedSchemeKey: null,
         simulationReport: null,
         projectFormIndex: 0,
@@ -290,6 +362,26 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
       if (project) {
         showSchemeLevel(project, projectModelIndex, schemePath.slice(0, Math.max(0, depth)));
       }
+    },
+
+    focusSchemeObject(modelIndex, path, selection) {
+      const current = get();
+      const changedLevel =
+        current.project &&
+        (modelIndex !== current.projectModelIndex || path.length !== current.schemePath.length || path.some((id, index) => id !== current.schemePath[index]));
+      if (changedLevel) {
+        current.flushSchemeToProject();
+        const { project } = get();
+        if (!project || !schemeAtPath(project.Models[modelIndex], path)) return;
+        if (modelIndex !== current.projectModelIndex) get().selectProjectModel(modelIndex);
+        showSchemeLevel(project, modelIndex, path);
+      }
+
+      const { schemeNodes, schemeLinks } = get();
+      const visible = selection.type === 'node' ? schemeNodes : schemeLinks;
+      if (!visible.some((item) => item.id === selection.id && !item.hidden)) return;
+      get().activateDocument('scheme');
+      set({ schemeSelection: selection, schemeFocus: { ...selection }, compactPanel: null });
     },
 
     openSchemeNode(nodeId) {
@@ -452,6 +544,36 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
       set({ project: { ...project, Models: models }, projectDirty: true, syncStatus: 'saved', syncMessage: 'Свойства связи изменены.' });
     },
 
+    showModelTextLine(line, operand) {
+      get().activateDocument('model-text');
+      set({ modelTextTarget: { line, operand } });
+    },
+
+    showGeneratedLineSource(line, source) {
+      const selection = sourceSelection(source);
+      if (!selection) return;
+      set({ modelTextSourceReturn: { source, line } });
+      get().focusSchemeObject(get().projectModelIndex, source.SchemePath, selection);
+    },
+
+    focusGenerationIssue(issue) {
+      const { source, generationModelIndex } = issue;
+      const { project, projectModelIndex } = get();
+      if (generationModelIndex !== projectModelIndex || !project) return;
+      set({ generationIssueId: issue.id, modelTextSourceReturn: null });
+      if (!source) {
+        if (issue.line) get().showModelTextLine(issue.line);
+        else {
+          get().activateDocument('scheme');
+          if (issue.sourceNodeId) get().focusProjectNode(issue.sourceNodeId);
+        }
+        return;
+      }
+
+      const selection = sourceSelection(source);
+      if (selection) get().focusSchemeObject(projectModelIndex, source.SchemePath, selection);
+    },
+
     async generateModelText() {
       if (get().projectBusy) return;
       get().flushSchemeToProject();
@@ -478,19 +600,22 @@ export const createProjectSlice: StateCreator<TebEditorStore, [], [], ProjectSli
           set({ projectBusy: false, syncStatus: 'warning', syncMessage: 'Модель изменилась во время генерации. Сгенерируйте текст модели ещё раз.' });
           return;
         }
-        const issues = generationIssues(generation.Messages, model.Name);
+        const issues = generationIssues(generation.Messages, model.Name, projectModelIndex);
         const models = current.project.Models.map((item, index) => (index === projectModelIndex ? { ...item, ModelText: generation.Text } : item));
         const total = generation.Text.split('\n').length;
 
         set((state) => ({
           ...resetSimulationContext(state),
           generation,
+          generationIssueId: null,
+          modelTextTarget: null,
+          modelTextSourceReturn: null,
           generatedSchemeKey: schemeContentKey(scheme),
           projectBusy: false,
           project: { ...current.project!, Models: models },
           projectDirty: true,
           modelText: generation.Text,
-          issues: [...state.issues.filter((issue) => !issue.id.startsWith(GENERATION_ISSUE_PREFIX)), ...issues],
+          issues: [...state.issues.filter((issue) => !issue.id.startsWith(GENERATION_ISSUE_PREFIX) && issue.id !== 'issue-no-errors'), ...issues],
           issuesPanelVisible: state.issuesPanelVisible || issues.some((issue) => issue.type !== 'info'),
           openDocuments: withDocument(state.openDocuments, 'model-text'),
           activeDocument: generation.Success ? 'model-text' : state.activeDocument,

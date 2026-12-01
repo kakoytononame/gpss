@@ -121,17 +121,32 @@ export function fitToViewport(nodes: SchemeNode[], viewport: { width: number; he
   };
 }
 
-export function pointForPort(node: SchemeNode, port: SchemePort): Point {
+export function pointForPort(node: SchemeNode, port: SchemePort, position = 0.5): Point {
   switch (port) {
     case 'top':
-      return { x: node.x + node.width / 2, y: node.y };
+      return { x: node.x + node.width * position, y: node.y };
     case 'right':
-      return { x: node.x + node.width, y: node.y + node.height / 2 };
+      return { x: node.x + node.width, y: node.y + node.height * position };
     case 'bottom':
-      return { x: node.x + node.width / 2, y: node.y + node.height };
+      return { x: node.x + node.width * position, y: node.y + node.height };
     case 'left':
-      return { x: node.x, y: node.y + node.height / 2 };
+      return { x: node.x, y: node.y + node.height * position };
   }
+}
+
+export function linkThroughPorts(
+  from: SchemeNode,
+  to: SchemeNode,
+  output: { side: SchemePort; position: number },
+  input: { side: SchemePort; position: number },
+) {
+  const a = pointForPort(from, output.side, output.position);
+  const b = pointForPort(to, input.side, input.position);
+  const bend = clamp(Math.hypot(b.x - a.x, b.y - a.y) / 2, 24, 150);
+  const directions = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
+  const [ax, ay] = directions[output.side];
+  const [bx, by] = directions[input.side];
+  return `M ${a.x} ${a.y} C ${a.x + ax * bend} ${a.y + ay * bend} ${b.x + bx * bend} ${b.y + by * bend} ${b.x} ${b.y}`;
 }
 
 export function containsPoint(node: SchemeNode, point: Point): boolean {

@@ -1,6 +1,7 @@
 .gpss-code-editor {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
   border: 1px solid var(--line-strong);

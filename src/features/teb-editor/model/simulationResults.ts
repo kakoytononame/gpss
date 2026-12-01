@@ -1,5 +1,5 @@
 import type { StudioForm } from '../../../shared/types/project';
-import type { ResultInputValue, SimulationResultKind, SimulationResultSummary } from '../../../shared/types/result';
+import type { ResultInputValue, SimulationResultDetail, SimulationResultKind, SimulationResultSummary } from '../../../shared/types/result';
 
 export const RESULT_KIND_LABELS: Record<SimulationResultKind, string> = {
   single: 'Одиночные эксперименты',
@@ -43,4 +43,30 @@ export function groupResults(results: SimulationResultSummary[]): Record<Simulat
     single: results.filter((result) => result.Kind === 'single'),
     series: results.filter((result) => result.Kind === 'series'),
   };
+}
+
+/** JSON bundle with the saved outcome and the request(s) needed to repeat it. */
+export function reproductionBundle(result: SimulationResultDetail) {
+  let replay: object | null = null;
+  if (result.Kind === 'single' && result.Payload.Run) {
+    const { ModelText, ModelName, Run: run } = result.Payload;
+    replay = {
+      CreateSession: {
+        Text: ModelText,
+        ModelName,
+        BreakpointLines: run.BreakpointLines,
+        ...(run.Monitoring ? { Monitors: run.Monitoring.monitors, MonitorInterval: run.Monitoring.interval } : {}),
+      },
+      Actions: run.RunSettings?.Actions ?? run.Actions,
+    };
+  }
+  if (result.Kind === 'series' && result.Payload.ObjectiveIndicator !== undefined) {
+    const { ModelText, Factors, Indicators, Replications, StartCount, ObjectiveIndicator, Maximize, Result } = result.Payload;
+    replay = {
+      RunExperiment: { ModelText, Factors, Indicators, Replications, StartCount, ObjectiveIndicator, Maximize },
+      CompletedRuns: Result.Runs.length,
+    };
+  }
+
+  return { Format: 'gpss-studio-run', Version: 1, Result: result, Replay: replay };
 }

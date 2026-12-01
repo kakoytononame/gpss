@@ -85,24 +85,27 @@ export function selectMetricBindings(state: TebEditorStore): SchemeMetricBinding
       : null;
   }
 
+  return state.generation?.Success && matchesSchemeGeneration(state) ? (state.generation.NodeMetrics ?? null) : null;
+}
+
+export function matchesSchemeGeneration(state: TebEditorStore): boolean {
   const { generation, generatedSchemeKey, modelText, project, projectModelIndex, schemePath } = state;
-  const model = project.Models[projectModelIndex];
+  const model = project?.Models[projectModelIndex];
   if (
-    !generation?.Success ||
+    !generation ||
     generation.Text !== modelText ||
-    !generation.NodeMetrics ||
     !model?.Scheme ||
     schemeContentKey(model.Scheme) !== generatedSchemeKey
   ) {
-    return null;
+    return false;
   }
 
   // The current level may contain unsaved view edits that have not been flushed into the project yet.
   const level = schemeAtPath(model, schemePath);
-  if (!level) return null;
+  if (!level) return false;
   const view = schemeViews.get(level) ?? toSchemeView(level);
   schemeViews.set(level, view);
-  return matchesView(state, view.nodes, view.links) ? generation.NodeMetrics : null;
+  return matchesView(state, view.nodes, view.links);
 }
 
 export function selectSchemeReport(state: TebEditorStore): SchemeReport | null {
@@ -116,6 +119,9 @@ export function resetSimulationContext(state: SimulationSliceState): Partial<Sim
     simulationContextId: state.simulationContextId + 1,
     simulationSessionId: null,
     simulationSessionBindings: null,
+    simulationFormInputs: null,
+    simulationMonitoring: null,
+    simulationStartCount: 1,
     schemeReport: null,
     reportRowTarget: null,
     simulationBusy: false,

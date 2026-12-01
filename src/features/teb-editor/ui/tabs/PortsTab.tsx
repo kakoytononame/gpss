@@ -1,6 +1,9 @@
+import { useEffect, useRef } from 'react';
 import type { TebPort } from '../../../../shared/types/teb';
 import type { TableColumn } from '../../../../shared/ui/EditableTable/EditableTable';
 import { FIRST_BLOCK_LABEL, LAST_BLOCK_LABEL, TRANSFER_MODE_LABELS } from '../../model/projectScheme';
+import { sourceRange } from '../../model/gpssSyntax';
+import { selectEditorSourceIssue } from '../../store/generationSources';
 import { useTebEditorStore } from '../../store/useTebEditorStore';
 import { CollectionEditor } from './CollectionEditor';
 import { useCollectionActions, useCollectionColumns, type TextColumnDefinition } from './useCollectionColumns';
@@ -44,6 +47,19 @@ export function PortsTab({ collection }: PortsTabProps) {
   const textColumns = useCollectionColumns(collection, COLUMNS);
   const actions = useCollectionActions(collection);
   const listId = `connected-blocks-${collection}`;
+  const source = useTebEditorStore(selectEditorSourceIssue)?.source;
+  const portId = source?.PortDirection === (collection === 'inputs' ? 'input' : 'output') ? source?.PortId : null;
+  const sourceLine = source?.SourceLine;
+  const sourceOperand = source?.Operand;
+  const problemField = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const field = problemField.current;
+    if (typeof portId !== 'number' || !field) return;
+    field.focus();
+    if (sourceLine) field.setSelectionRange(...sourceRange(field.value, sourceLine, sourceOperand ?? undefined));
+    else field.select();
+  }, [portId, sourceLine, sourceOperand]);
 
   // Project TEBs: the connected block is chosen from the special modes or the labels of the model,
   // outputs also carry the transfer mode and the transition model.
@@ -54,6 +70,8 @@ export function PortsTab({ collection }: PortsTabProps) {
               ...column,
               render: (row, index) => (
                 <input
+                  ref={String(portId) === row.id && !sourceLine ? problemField : undefined}
+                  aria-describedby={String(portId) === row.id && !sourceLine ? 'teb-source-issue' : undefined}
                   aria-label="Связанный блок"
                   list={listId}
                   value={row.connectedBlock}
@@ -95,6 +113,8 @@ export function PortsTab({ collection }: PortsTabProps) {
         width: '18%',
         render: (row, index) => (
           <input
+            ref={String(portId) === row.id && sourceLine ? problemField : undefined}
+            aria-describedby={String(portId) === row.id && sourceLine ? 'teb-source-issue' : undefined}
             aria-label="Модель выхода"
             value={row.gpssModel ?? ''}
             disabled={row.transferMode !== 'CustomModel'}

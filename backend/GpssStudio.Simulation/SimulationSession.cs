@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using GpssStudio.Simulation.Expressions;
 using GpssStudio.Simulation.Parsing;
@@ -37,9 +38,14 @@ public sealed class SimulationResult
 
     /// <summary>Set when the run stopped at a stop condition.</summary>
     public string? StopReason { get; init; }
+    public SimulationRunSettings? RunSettings { get; init; }
+    public IReadOnlyList<string>? RunJournal { get; init; }
 }
 
 public sealed record BreakpointInfo(int Transaction, int Block, int Line);
+public sealed record SimulationRunAction(string? Command, IReadOnlyList<string>? Expressions = null);
+public sealed record SimulationRunSettings(IReadOnlyList<int> StartCounts, IReadOnlyList<SimulationRunAction> Actions,
+    RandomSettings? Random, double ElapsedSeconds);
 
 /// <summary>Indicator collected over model time ("динамика показателей").</summary>
 public sealed record SimulationMonitor(string Expression, string? Label = null);
@@ -55,6 +61,10 @@ public sealed class SimulationSession
     public const int MaxMonitors = 64;
     private Action<SimulationEngine>? _beforeFirstStart;
     private readonly List<string> _journal = [];
+    private readonly List<string> _runJournal = [];
+    private readonly List<int> _startCounts = [];
+    private readonly List<SimulationRunAction> _actions = [];
+    private double _elapsedSeconds;
     private int _lastStartCount = 1;
 
     private SimulationSession(string id, string modelName, GpssModel model)
@@ -75,9 +85,13 @@ public sealed class SimulationSession
     public static GpssModel Translate(string text) => Translator.Translate(text);
 
     /// <summary>Translates the model and, on success, runs its control statements (INITIAL, START, ...).</summary>
+    /// <param name="text">GPSS source text.</param>
+    /// <param name="modelName">Model name in the standard report.</param>
+    /// <param name="id">Session identifier, generated when omitted.</param>
     /// <param name="breakpointLines">Source lines of blocks with a stop condition, set before the model's statements run.</param>
     /// <param name="beforeFirstStart">Runs once before the first START / STEP (after the model's INITIAL statements), e.g. to set experiment factors.</param>
     /// <param name="monitors">Indicators sampled every <paramref name="monitorInterval"/> units of model time (report series of kind "monitor").</param>
+    /// <param name="monitorInterval">Sampling interval in units of model time.</param>
     public static (SimulationSession? Session, SimulationResult Result) Create(
         string text,
         string modelName,
@@ -87,6 +101,7 @@ public sealed class SimulationSession
         IReadOnlyList<SimulationMonitor>? monitors = null,
         double monitorInterval = 1)
     {
+        var timer = Stopwatch.StartNew();
         var journal = new List<string> { "Трансляция модели начата." };
         var model = Translator.Translate(text);
 
@@ -94,7 +109,11 @@ public sealed class SimulationSession
         {
             journal.AddRange(model.Errors.Select(error => $"Ошибка трансляции. {error}"));
             journal.Add($"Трансляция завершена с ошибками: {model.Errors.Count}.");
-            return (null, new SimulationResult { Success = false, State = "error", Errors = model.Errors, Journal = journal });
+            return (null, new SimulationResult
+            {
+                Success = false, State = "error", Errors = model.Errors, Journal = journal, RunJournal = journal,
+                RunSettings = new SimulationRunSettings([], [], null, timer.Elapsed.TotalSeconds),
+            });
         }
 
         journal.Add($"Трансляция завершена. Блоков: {model.Blocks.Count}.");
@@ -110,14 +129,13 @@ public sealed class SimulationSession
             session.SetMonitors(monitors, monitorInterval);
         }
 
-        if (!model.ControlStatements.Any(statement => statement.Kind is ControlKind.Start or ControlKind.Step))
+        var error = session.ExecuteStatements(model.ControlStatements);
+        if (error is null && !model.ControlStatements.Any(statement => statement.Kind is ControlKind.Start or ControlKind.Step))
         {
-            session.ExecuteStatements(model.ControlStatements);
             session._journal.Add("Модель готова к запуску. Выполните команду START.");
-            return (session, session.Result(runtimeError: null));
         }
 
-        var error = session.ExecuteStatements(model.ControlStatements);
+        session._elapsedSeconds = timer.Elapsed.TotalSeconds;
         return (session, session.Result(error));
     }
 
@@ -125,13 +143,23 @@ public sealed class SimulationSession
     public SimulationResult Execute(string commandText)
     {
         LastAccess = DateTimeOffset.UtcNow;
+        var timer = Stopwatch.StartNew();
+        _actions.Add(new SimulationRunAction(commandText));
+        _runJournal.Add($"> {commandText}");
+
+        SimulationResult Finish(string? error)
+        {
+            _elapsedSeconds += timer.Elapsed.TotalSeconds;
+            return Result(error);
+        }
+
         var errors = new List<TranslationError>();
         var statements = SourceParser.Parse(commandText, errors).ToList();
 
         if (errors.Count > 0 || statements.Count != 1 || !Keywords.Commands.Contains(statements[0].Operation))
         {
             _journal.Add($"Неизвестная команда: {commandText.Trim()}. Доступны START, STEP, HALT, CONTINUE, RESET, CLEAR, SHOW, INITIAL, RMULT, STOP.");
-            return Result(runtimeError: "Неизвестная команда.");
+            return Finish("Неизвестная команда.");
         }
 
         ControlStatement statement;
@@ -142,10 +170,10 @@ public sealed class SimulationSession
         catch (FormatException exception)
         {
             _journal.Add($"Ошибка в команде {statements[0].Operation}: {exception.Message}");
-            return Result(runtimeError: exception.Message);
+            return Finish(exception.Message);
         }
 
-        return Result(ExecuteStatements([statement]));
+        return Finish(ExecuteStatements([statement]));
     }
 
     public SimulationResult Snapshot() => Result(runtimeError: null, includeJournal: false);
@@ -154,7 +182,9 @@ public sealed class SimulationSession
     public IReadOnlyList<double?> Evaluate(IReadOnlyList<string> expressions)
     {
         LastAccess = DateTimeOffset.UtcNow;
-        return expressions.Select(text =>
+        var timer = Stopwatch.StartNew();
+        _actions.Add(new SimulationRunAction(null, expressions.ToList()));
+        var values = expressions.Select(text =>
         {
             try
             {
@@ -166,6 +196,8 @@ public sealed class SimulationSession
                 return null;
             }
         }).ToList();
+        _elapsedSeconds += timer.Elapsed.TotalSeconds;
+        return values;
     }
 
     private void SetMonitors(IReadOnlyList<SimulationMonitor> monitors, double interval)
@@ -219,6 +251,7 @@ public sealed class SimulationSession
             {
                 RunBeforeFirstStart();
                 _lastStartCount = (int)Evaluate(Operand(0), 1);
+                _startCounts.Add(_lastStartCount);
                 _journal.Add($"Моделирование начато (START {_lastStartCount}).");
                 Engine.Trace = null;
                 ReportRunState(Engine.Start(_lastStartCount));
@@ -231,6 +264,11 @@ public sealed class SimulationSession
                 Engine.Trace = _journal.Add;
                 try
                 {
+                    if (Engine.State != RunState.Paused)
+                    {
+                        _startCounts.Add(_lastStartCount);
+                    }
+
                     var state = Engine.State == RunState.Paused ? Engine.Continue(steps) : Engine.Start(_lastStartCount, steps);
                     ReportRunState(state);
                 }
@@ -378,6 +416,7 @@ public sealed class SimulationSession
     private SimulationResult Result(string? runtimeError, bool includeJournal = true)
     {
         var journal = includeJournal ? _journal.ToList() : [];
+        _runJournal.AddRange(_journal);
         _journal.Clear();
 
         return new SimulationResult
@@ -400,6 +439,8 @@ public sealed class SimulationSession
                 .Select(item => new BreakpointInfo(item.Transaction, item.Block, Model.Blocks[item.Block - 1].Line)).ToList(),
             BlockLines = Model.Blocks.Select(block => block.Line).ToList(),
             StopReason = Engine.State == RunState.Paused ? Engine.StopReason : null,
+            RunSettings = new SimulationRunSettings(_startCounts.ToList(), _actions.ToList(), Engine.RandomSettings(), _elapsedSeconds),
+            RunJournal = _runJournal.ToList(),
         };
     }
 }

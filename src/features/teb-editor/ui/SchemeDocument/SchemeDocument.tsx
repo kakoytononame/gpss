@@ -7,11 +7,12 @@ import { IconButton } from '../../../../shared/ui/IconButton/IconButton';
 import { pathHeaders, schemeAtPath, schemeExtent } from '../../model/projectScheme';
 import { SIMULATION_STATE_LABELS } from '../../model/simulationLabels';
 import { linkUsesFirstAvailable } from '../../model/linkInsertion';
+import { graphPortMap, outputPortError, portConnectionError, schemeSearchIndex, type GraphPort } from '../../model/schemeGraph';
+import { selectSchemeSourceIssue } from '../../store/generationSources';
 import { selectSchemeReport, useTebEditorStore } from '../../store/useTebEditorStore';
 import { metricsForLevel } from './schemeMetrics';
 import { findLibraryPlacement } from './libraryPlacement';
 import {
-  buildLinkId,
   center,
   clampNodePosition,
   containsPoint,
@@ -19,6 +20,7 @@ import {
   curvedLinkPath,
   DEFAULT_CANVAS,
   fitToViewport,
+  linkThroughPorts,
   MAX_SCHEME_ZOOM,
   MIN_SCHEME_ZOOM,
   pointForPort,
@@ -28,12 +30,13 @@ import {
   snapToGrid,
   type Bounds,
   type Point,
-  type SchemePort,
 } from './schemeGeometry';
+import { SchemeBlockSearch, SchemePortPicker, SchemeRoutes } from './SchemeGraphControls';
 import { SchemeLibraryPicker } from './SchemeLibraryPicker';
 import { SchemeLibraryTypeDialog } from './SchemeLibraryTypeDialog';
 import { SchemeMinimap } from './SchemeMinimap';
 import { SchemeNodeView } from './SchemeNodeView';
+import { SchemeSourceControls } from './SchemeSourceControls';
 import '../BaseDocument/BaseDocument.css';
 import './SchemeDocument.css';
 
@@ -52,14 +55,13 @@ interface Pan {
 }
 
 interface ConnectionDrag {
-  fromId: string;
-  port: SchemePort;
+  port: GraphPort;
   start: Point;
+  pointerStart: Point;
   current: Point;
 }
 
-/** The connection tooltip stays this far from the right edge of the canvas. */
-const TOOLTIP_RIGHT_MARGIN = 60;
+type GraphTool = 'search' | 'connect' | 'route';
 
 function isEditableElement(element: Element | null): boolean {
   return (
@@ -78,6 +80,13 @@ export function SchemeDocument() {
   const nodes = useTebEditorStore((state) => state.schemeNodes);
   const links = useTebEditorStore((state) => state.schemeLinks);
   const selection = useTebEditorStore((state) => state.schemeSelection);
+  const schemeFocus = useTebEditorStore((state) =>
+    state.schemeFocus?.id === state.schemeSelection?.id && state.schemeFocus?.type === state.schemeSelection?.type ? state.schemeFocus : null,
+  );
+  const sourceIssue = useTebEditorStore(selectSchemeSourceIssue)?.source;
+  const focusSchemeObject = useTebEditorStore((state) => state.focusSchemeObject);
+  const connectSchemePorts = useTebEditorStore((state) => state.connectSchemePorts);
+  const duplicateSchemeNodes = useTebEditorStore((state) => state.duplicateSchemeNodes);
   const setNodes = useTebEditorStore((state) => state.setSchemeNodes);
   const setLinks = useTebEditorStore((state) => state.setSchemeLinks);
   const setSelection = useTebEditorStore((state) => state.setSchemeSelection);
@@ -104,6 +113,8 @@ export function SchemeDocument() {
   const canUndoInsertion = useTebEditorStore((state) => state.canUndoLinkInsertion());
   const undoLinkInsertion = useTebEditorStore((state) => state.undoLinkInsertion);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   const documentRef = useRef<HTMLElement | null>(null);
   const addBlockButtonRef = useRef<HTMLButtonElement | null>(null);
   const insertBlockButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -112,6 +123,10 @@ export function SchemeDocument() {
   const [libraryTypeNode, setLibraryTypeNode] = useState<StudioTebNode | null>(null);
   const [nodeDrag, setNodeDrag] = useState<NodeDrag | null>(null);
   const [connectionDrag, setConnectionDrag] = useState<ConnectionDrag | null>(null);
+  const [graphTool, setGraphTool] = useState<GraphTool | null>(null);
+  const [chosenOutput, setChosenOutput] = useState<{ level: string; port: GraphPort } | null>(null);
+  const [portTargetId, setPortTargetId] = useState('');
+  const [group, setGroup] = useState<{ level: string; ids: string[] } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [showGrid, setShowGrid] = useState(true);
   const [snap, setSnap] = useState(true);
@@ -119,10 +134,11 @@ export function SchemeDocument() {
   const panRef = useRef<Pan | null>(null);
   const [panning, setPanning] = useState(false);
   const projectModelIndex = useTebEditorStore((state) => state.projectModelIndex);
+  const level = JSON.stringify([project?.Id, projectModelIndex, schemePath]);
 
   const visibleNodes = useMemo(() => nodes.filter((node) => !node.hidden), [nodes]);
   // Imported schemes can be larger than the default canvas; the surface grows with its content.
-  const surface = useMemo(() => (project ? schemeExtent(nodes, DEFAULT_CANVAS) : DEFAULT_CANVAS), [nodes, project]);
+  const surface = useMemo(() => schemeExtent(nodes, DEFAULT_CANVAS), [nodes]);
   const levelHeaders = useMemo(() => pathHeaders(projectModel, schemePath), [projectModel, schemePath]);
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   const selectedNode = selection?.type === 'node' ? (nodeById.get(selection.id) ?? null) : null;
@@ -142,44 +158,131 @@ export function SchemeDocument() {
         .filter(Boolean)
         .join(', ')
     : '';
+  const activeScheme = useMemo(() => schemeAtPath(projectModel, schemePath), [projectModel, schemePath]);
+  const projectLinks = useMemo(() => new Map(activeScheme?.Links.map((link) => [link.Id, link])), [activeScheme]);
+  const nodePorts = useMemo(() => graphPortMap(visibleNodes, activeScheme), [visibleNodes, activeScheme]);
+  const searchResults = useMemo(
+    () => (graphTool === 'search' ? schemeSearchIndex(project, projectModelIndex, schemePath, visibleNodes) : []),
+    [graphTool, project, projectModelIndex, schemePath, visibleNodes],
+  );
+  const savedOutput =
+    chosenOutput?.level === level
+      ? nodePorts.get(chosenOutput.port.nodeId)?.find((port) => port.direction === 'output' && port.portId === chosenOutput.port.portId)
+      : undefined;
+  const outputPort = connectionDrag?.port ?? (graphTool === 'connect' ? savedOutput : undefined);
+  const portTarget = portTargetId && outputPort ? nodeById.get(portTargetId) : undefined;
   const connectionTarget = connectionDrag ? findConnectionTarget(connectionDrag) : null;
+  const groupActive = group?.level === level;
+  const groupIds = groupActive ? group.ids.filter((id) => !nodeById.get(id)?.hidden && nodeById.has(id)) : [];
+  const idsToDuplicate = groupActive ? groupIds : selectedNode && !selectedNode.isBoundary ? [selectedNode.id] : [];
 
   function findConnectionTarget(drag: ConnectionDrag): SchemeNode | null {
-    return visibleNodes.find((node) => node.id !== drag.fromId && containsPoint(node, drag.current)) ?? null;
+    return (
+      visibleNodes.find(
+        (node) =>
+          node.id !== drag.port.nodeId &&
+          (containsPoint(node, drag.current) ||
+            nodePorts.get(node.id)?.some((port) => {
+              if (port.direction !== 'input') return false;
+              const point = pointForPort(node, port.side, port.position);
+              return Math.hypot(point.x - drag.current.x, point.y - drag.current.y) <= 10 / zoom;
+            })),
+      ) ?? null
+    );
   }
 
   function readCanvasPoint(clientX: number, clientY: number): Point {
-    const element = canvasRef.current;
+    const element = surfaceRef.current;
     if (!element) {
       return { x: 0, y: 0 };
     }
 
     const rect = element.getBoundingClientRect();
     return {
-      x: clamp((element.scrollLeft + clientX - rect.left) / zoom, 0, surface.width),
-      y: clamp((element.scrollTop + clientY - rect.top) / zoom, 0, surface.height),
+      x: clamp((clientX - rect.left) / zoom, 0, surface.width),
+      y: clamp((clientY - rect.top) / zoom, 0, surface.height),
     };
   }
 
   function selectNode(node: SchemeNode) {
     setSelection({ type: 'node', id: node.id });
-    openRightPanel('properties');
+    openRightPanel('properties', false);
+  }
+
+  function chooseNode(node: SchemeNode, addToGroup: boolean) {
+    if (outputPort) {
+      setPortTargetId(node.id);
+      return;
+    }
+
+    if (addToGroup || groupActive) {
+      if (node.isBoundary) return;
+      const current = groupActive ? groupIds : idsToDuplicate;
+      const ids = current.includes(node.id) ? current.filter((id) => id !== node.id) : [...current, node.id];
+      setGroup({ level, ids });
+      setSelection(ids.length ? { type: 'node', id: ids.at(-1)! } : null);
+      return;
+    }
+
+    selectNode(node);
   }
 
   function handleNodePointerDown(node: SchemeNode, event: PointerEvent<HTMLDivElement>) {
     event.stopPropagation();
+    if (event.button !== 0) return;
+    if (event.shiftKey || groupActive || outputPort) {
+      chooseNode(node, event.shiftKey);
+      return;
+    }
     event.currentTarget.setPointerCapture(event.pointerId);
     const point = readCanvasPoint(event.clientX, event.clientY);
     selectNode(node);
     setNodeDrag({ id: node.id, offsetX: point.x - node.x, offsetY: point.y - node.y });
   }
 
-  function handlePortPointerDown(node: SchemeNode, port: SchemePort, event: PointerEvent<HTMLSpanElement>) {
+  function getOutputError(port: GraphPort) {
+    return outputPortError(port, links, projectLinks);
+  }
+
+  function getPortError(port: GraphPort) {
+    if (port.direction === 'output') return getOutputError(port);
+    return outputPort ? portConnectionError(outputPort, port, links, projectLinks) : 'Сначала выберите выход.';
+  }
+
+  function chooseOutput(port: GraphPort, targetId = '') {
+    setGraphTool('connect');
+    setChosenOutput({ level, port });
+    setPortTargetId(targetId);
+  }
+
+  function closeGraphTool() {
+    setGraphTool(null);
+    setChosenOutput(null);
+    setPortTargetId('');
+  }
+
+  function activatePort(port: GraphPort) {
+    const error = getPortError(port);
+    if (error) {
+      setStatusMessage(error, 'warning');
+    } else if (port.direction === 'output') {
+      chooseOutput(port);
+    } else if (outputPort && connectSchemePorts(outputPort, port)) {
+      closeGraphTool();
+    }
+  }
+
+  function handlePortPointerDown(node: SchemeNode, port: GraphPort, event: PointerEvent<HTMLButtonElement>) {
     event.stopPropagation();
+    if (event.button !== 0) return;
+    if (port.direction === 'input' || getOutputError(port)) {
+      activatePort(port);
+      return;
+    }
     selectNode(node);
     setNodeDrag(null);
-    setConnectionDrag({ fromId: node.id, port, start: pointForPort(node, port), current: readCanvasPoint(event.clientX, event.clientY) });
-    setStatusMessage('Выберите входной блок для создания связи.', 'saved');
+    const pointerStart = readCanvasPoint(event.clientX, event.clientY);
+    setConnectionDrag({ port, start: pointForPort(node, port.side, port.position), pointerStart, current: pointerStart });
   }
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -227,23 +330,22 @@ export function SchemeDocument() {
   }
 
   function finishConnection(drag: ConnectionDrag) {
-    const target = findConnectionTarget(drag);
     setConnectionDrag(null);
-
-    if (!target) {
-      setStatusMessage('Создание связи отменено: входной блок не выбран.', 'saved');
-      return;
+    const moved = Math.hypot(drag.current.x - drag.pointerStart.x, drag.current.y - drag.pointerStart.y) * zoom > 4;
+    const target = moved ? findConnectionTarget(drag) : null;
+    if (target) {
+      const inputs = nodePorts.get(target.id)?.filter((port) => port.direction === 'input') ?? [];
+      const hovered = inputs.find((port) => {
+        const point = pointForPort(target, port.side, port.position);
+        return Math.hypot(point.x - drag.current.x, point.y - drag.current.y) <= 10 / zoom;
+      });
+      const input = hovered ?? (inputs.length === 1 ? inputs[0] : undefined);
+      if (input && connectSchemePorts(drag.port, input)) {
+        closeGraphTool();
+        return;
+      }
     }
-
-    const existingLink = links.find((link) => !link.hidden && link.from === drag.fromId && link.to === target.id);
-    const linkId = existingLink?.id ?? buildLinkId(drag.fromId, target.id);
-
-    if (!existingLink) {
-      setLinks((currentLinks) => [...currentLinks, { id: linkId, from: drag.fromId, to: target.id }], 'Связь структурной схемы создана.');
-    }
-
-    setSelection({ type: 'link', id: linkId });
-    setStatusMessage(existingLink ? 'Такая связь уже существует.' : 'Выход блока связан со входом выбранного блока.', 'saved');
+    chooseOutput(drag.port, target?.id);
   }
 
   function handleCanvasPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -260,7 +362,7 @@ export function SchemeDocument() {
     const pan = panRef.current;
     panRef.current = null;
     setPanning(false);
-    if (pan && !pan.moved) {
+    if (pan && !pan.moved && !outputPort && !groupActive) {
       setSelection(null);
     }
 
@@ -293,7 +395,8 @@ export function SchemeDocument() {
 
   function handleWheel(event: WheelEvent<HTMLDivElement>) {
     const canvas = canvasRef.current;
-    if (!canvas || (!event.ctrlKey && Math.abs(event.deltaY) < Math.abs(event.deltaX))) {
+    const graph = surfaceRef.current;
+    if (!canvas || !graph || (!event.ctrlKey && Math.abs(event.deltaY) < Math.abs(event.deltaX))) {
       return;
     }
 
@@ -301,8 +404,8 @@ export function SchemeDocument() {
     const rect = canvas.getBoundingClientRect();
     const pointerX = event.clientX - rect.left;
     const pointerY = event.clientY - rect.top;
-    const logicalX = (canvas.scrollLeft + pointerX) / zoom;
-    const logicalY = (canvas.scrollTop + pointerY) / zoom;
+    const logicalX = (canvas.scrollLeft + pointerX - graph.offsetLeft) / zoom;
+    const logicalY = (canvas.scrollTop + pointerY - graph.offsetTop) / zoom;
     const step = event.deltaY > 0 ? -SCHEME_ZOOM_STEP : SCHEME_ZOOM_STEP;
     const nextZoom = clamp(Number((zoom + step).toFixed(2)), MIN_SCHEME_ZOOM, MAX_SCHEME_ZOOM);
 
@@ -313,34 +416,37 @@ export function SchemeDocument() {
     setZoom(nextZoom);
     // Keep the point under the cursor in place once the surface has been resized.
     window.requestAnimationFrame(() => {
-      canvas.scrollLeft = Math.max(0, logicalX * nextZoom - pointerX);
-      canvas.scrollTop = Math.max(0, logicalY * nextZoom - pointerY);
+      canvas.scrollLeft = Math.max(0, logicalX * nextZoom + graph.offsetLeft - pointerX);
+      canvas.scrollTop = Math.max(0, logicalY * nextZoom + graph.offsetTop - pointerY);
     });
   }
 
   /** Zooms around the centre of the visible area. */
   function zoomTo(nextZoom: number) {
     const canvas = canvasRef.current;
+    const graph = surfaceRef.current;
     const target = clamp(Number(nextZoom.toFixed(2)), MIN_SCHEME_ZOOM, MAX_SCHEME_ZOOM);
-    if (!canvas || target === zoom) {
+    if (!canvas || !graph || target === zoom) {
       return;
     }
 
-    const centerX = (canvas.scrollLeft + canvas.clientWidth / 2) / zoom;
-    const centerY = (canvas.scrollTop + canvas.clientHeight / 2) / zoom;
+    const centerX = (canvas.scrollLeft + canvas.clientWidth / 2 - graph.offsetLeft) / zoom;
+    const centerY = (canvas.scrollTop + canvas.clientHeight / 2 - graph.offsetTop) / zoom;
     setZoom(target);
     window.requestAnimationFrame(() => {
-      canvas.scrollLeft = Math.max(0, centerX * target - canvas.clientWidth / 2);
-      canvas.scrollTop = Math.max(0, centerY * target - canvas.clientHeight / 2);
+      canvas.scrollLeft = Math.max(0, centerX * target + graph.offsetLeft - canvas.clientWidth / 2);
+      canvas.scrollTop = Math.max(0, centerY * target + graph.offsetTop - canvas.clientHeight / 2);
     });
   }
 
   function fitScheme() {
     const canvas = canvasRef.current;
+    const stage = stageRef.current;
     if (!canvas || canvas.clientWidth === 0) {
       return;
     }
 
+    if (stage) stage.style.padding = '';
     const fit = fitToViewport(visibleNodes, { width: canvas.clientWidth, height: canvas.clientHeight });
     setZoom(fit.zoom);
     window.requestAnimationFrame(() => {
@@ -351,17 +457,60 @@ export function SchemeDocument() {
 
   function scrollToPoint(point: Point) {
     const canvas = canvasRef.current;
-    if (canvas) {
-      canvas.scrollLeft = Math.max(0, point.x * zoom - canvas.clientWidth / 2);
-      canvas.scrollTop = Math.max(0, point.y * zoom - canvas.clientHeight / 2);
+    const graph = surfaceRef.current;
+    if (canvas && graph) {
+      canvas.scrollLeft = Math.max(0, point.x * zoom + graph.offsetLeft - canvas.clientWidth / 2);
+      canvas.scrollTop = Math.max(0, point.y * zoom + graph.offsetTop - canvas.clientHeight / 2);
     }
   }
 
   function updateViewport() {
     const canvas = canvasRef.current;
-    if (canvas) {
-      setViewport({ left: canvas.scrollLeft / zoom, top: canvas.scrollTop / zoom, width: canvas.clientWidth / zoom, height: canvas.clientHeight / zoom });
+    const graph = surfaceRef.current;
+    if (canvas && graph) {
+      setViewport({
+        left: (canvas.scrollLeft - graph.offsetLeft) / zoom,
+        top: (canvas.scrollTop - graph.offsetTop) / zoom,
+        width: canvas.clientWidth / zoom,
+        height: canvas.clientHeight / zoom,
+      });
     }
+  }
+
+  function centerSchemeObject() {
+    if (!schemeFocus) return true;
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !canvas) return true;
+    const node = schemeFocus.type === 'node' ? nodeById.get(schemeFocus.id) : undefined;
+    const link = schemeFocus.type === 'link' ? links.find((item) => item.id === schemeFocus.id && !item.hidden) : undefined;
+    const from = link && nodeById.get(link.from);
+    const to = link && nodeById.get(link.to);
+    if (!node && (!from || !to)) return true;
+    const readableZoom = node
+      ? clamp(Math.min(0.9, (canvas.clientWidth - 48) / node.width, (canvas.clientHeight - 36) / node.height), MIN_SCHEME_ZOOM, MAX_SCHEME_ZOOM)
+      : zoom;
+    if (zoom < readableZoom) {
+      setZoom(readableZoom);
+      return false;
+    }
+    const point = node ? center(node) : { x: (center(from!).x + center(to!).x) / 2, y: (center(from!).y + center(to!).y) / 2 };
+    stage.style.padding = `${Math.ceil(canvas.clientHeight / 2)}px ${Math.ceil(canvas.clientWidth / 2)}px`;
+    scrollToPoint(point);
+    updateViewport();
+    const document = documentRef.current;
+    if (document) {
+      const bounds = document.getBoundingClientRect();
+      const middle = canvas.getBoundingClientRect().top + canvas.clientHeight / 2;
+      const margin = Math.min(node ? (node.height * zoom) / 2 + 8 : 32, bounds.height / 2);
+      document.scrollTop += middle - clamp(middle, bounds.top + margin, bounds.bottom - margin);
+    }
+    const controls = canvas.querySelectorAll<HTMLElement | SVGElement>('[data-scheme-node-id], [data-scheme-link-id]');
+    const control = Array.from(controls).find(
+      (element) => (schemeFocus.type === 'node' ? element.dataset.schemeNodeId : element.dataset.schemeLinkId) === schemeFocus.id,
+    );
+    control?.focus({ preventScroll: true });
+    return true;
   }
 
   function nudgeSelection(dx: number, dy: number) {
@@ -423,7 +572,7 @@ export function SchemeDocument() {
 
     if (split) {
       insertBlockIntoLink(split.linkId, payload, { x: node.x, y: node.y }, split.duration, split.operands);
-      if (useTebEditorStore.getState().schemeSelection?.type === 'node') openRightPanel('properties');
+      if (useTebEditorStore.getState().schemeSelection?.type === 'node') openRightPanel('properties', false);
       return;
     }
 
@@ -522,35 +671,95 @@ export function SchemeDocument() {
     setSelection(null);
   }
 
-  const keyActionsRef = useRef({ deleteSelection, nudgeSelection, zoomTo, fitScheme, zoom });
+  function duplicateSelection() {
+    const copies = duplicateSchemeNodes(idsToDuplicate);
+    if (copies.length) setGroup(copies.length > 1 ? { level, ids: copies } : null);
+  }
+
+  function toggleTool(tool: GraphTool) {
+    if (graphTool === tool) closeGraphTool();
+    else {
+      closeGraphTool();
+      setGraphTool(tool);
+      setGroup(null);
+    }
+  }
+
+  const keyActionsRef = useRef({
+    deleteSelection,
+    duplicateSelection,
+    nudgeSelection,
+    zoomTo,
+    fitScheme,
+    centerSchemeObject,
+    closeGraphTool,
+    zoom,
+    graphTool,
+    groupActive,
+  });
   useEffect(() => {
-    keyActionsRef.current = { deleteSelection, nudgeSelection, zoomTo, fitScheme, zoom };
+    keyActionsRef.current = {
+      deleteSelection,
+      duplicateSelection,
+      nudgeSelection,
+      zoomTo,
+      fitScheme,
+      centerSchemeObject,
+      closeGraphTool,
+      zoom,
+      graphTool,
+      groupActive,
+    };
   });
 
-  // Every new scheme level (or project model) is shown whole.
+  const previousLevel = useRef<string | null>(null);
+  const previousFocus = useRef<typeof schemeFocus>(null);
   useEffect(() => {
-    const frame = window.requestAnimationFrame(() => keyActionsRef.current.fitScheme());
+    const changedLevel = previousLevel.current !== level;
+    const newFocus = schemeFocus && previousFocus.current !== schemeFocus;
+    if (!newFocus && !changedLevel) return;
+    const frame = window.requestAnimationFrame(() => {
+      previousLevel.current = level;
+      if (newFocus) {
+        if (keyActionsRef.current.centerSchemeObject()) previousFocus.current = schemeFocus;
+      } else keyActionsRef.current.fitScheme();
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [project?.Id, projectModelIndex, schemePath.length]);
+  }, [level, schemeFocus, zoom]);
 
   useEffect(() => {
     updateViewport();
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateViewport);
+    observer.observe(canvas);
+    return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoom, surface.width, surface.height]);
 
   useEffect(() => {
     const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      const actions = keyActionsRef.current;
+      if (event.key === 'Escape' && (actions.graphTool || actions.groupActive)) {
+        event.preventDefault();
+        actions.closeGraphTool();
+        setGroup(null);
+        return;
+      }
       if (isEditableElement(document.activeElement)) {
         return;
       }
 
-      const actions = keyActionsRef.current;
       const selected = useTebEditorStore.getState().schemeSelection;
       const state = useTebEditorStore.getState();
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.code === 'KeyZ' && state.canUndoLinkInsertion()) {
         event.preventDefault();
         state.undoLinkInsertion();
+      } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.code === 'KeyD' && selected?.type === 'node') {
+        event.preventDefault();
+        actions.duplicateSelection();
       } else if (event.key === 'Delete' && selected) {
         event.preventDefault();
         actions.deleteSelection();
@@ -578,7 +787,7 @@ export function SchemeDocument() {
 
   return (
     <section
-      className="placeholder-document"
+      className="placeholder-document scheme-document"
       ref={documentRef}
       onPointerDownCapture={() => {
         // A pointer press can change selection before the focused parameter input would lose focus.
@@ -675,6 +884,79 @@ export function SchemeDocument() {
       </div>
 
       <div className="scheme-workspace">
+        <div className="scheme-graph-tools" role="group" aria-label="Работа с графом">
+          <button type="button" className="icon-button" aria-expanded={graphTool === 'search'} onClick={() => toggleTool('search')}>
+            Найти блок
+          </button>
+          <button type="button" className="icon-button" aria-expanded={graphTool === 'connect'} onClick={() => toggleTool('connect')}>
+            Соединить порты
+          </button>
+          <button type="button" className="icon-button" aria-expanded={graphTool === 'route'} onClick={() => toggleTool('route')}>
+            Маршрут
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            title="Выберите несколько блоков щелчками или клавишей Enter"
+            aria-pressed={groupActive}
+            onClick={() => {
+              closeGraphTool();
+              setGroup(groupActive ? null : { level, ids: idsToDuplicate });
+            }}
+          >
+            Выбрать блоки
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            title="Дублировать выбранные блоки (Ctrl+D)"
+            disabled={idsToDuplicate.length === 0}
+            onClick={duplicateSelection}
+          >
+            Дублировать{groupActive && idsToDuplicate.length > 0 ? ` (${idsToDuplicate.length})` : ''}
+          </button>
+        </div>
+        {graphTool === 'search' && (
+          <SchemeBlockSearch
+            results={searchResults}
+            onChoose={(result) => {
+              closeGraphTool();
+              setGroup(null);
+              focusSchemeObject(result.modelIndex, result.path, { type: 'node', id: result.id });
+            }}
+          />
+        )}
+        {graphTool === 'connect' && (
+          <SchemePortPicker
+            nodes={visibleNodes}
+            ports={nodePorts}
+            links={links}
+            projectLinks={projectLinks}
+            source={outputPort ? nodeById.get(outputPort.nodeId) : (selectedNode ?? undefined)}
+            output={outputPort}
+            target={portTarget?.hidden ? undefined : portTarget}
+            sourceError={getOutputError}
+            onOutput={(port) => chooseOutput(port, portTarget?.id)}
+            onTarget={setPortTargetId}
+            onInput={activatePort}
+          />
+        )}
+        {graphTool === 'route' &&
+          (selectedNode ? (
+            <SchemeRoutes
+              node={selectedNode}
+              nodeById={nodeById}
+              ports={nodePorts}
+              links={links}
+              projectLinks={projectLinks}
+              onChoose={(nodeId) => focusSchemeObject(projectModelIndex, schemePath, { type: 'node', id: nodeId })}
+            />
+          ) : (
+            <div className="scheme-graph-panel">
+              <p>Выберите блок на схеме.</p>
+            </div>
+          ))}
+        <SchemeSourceControls />
         {metricsVisible && (
           <div className="scheme-metrics-info" role="status">
             {simulationBusy ? (
@@ -696,187 +978,211 @@ export function SchemeDocument() {
             )}
           </div>
         )}
-        <div
-          className={`scheme-canvas${panning ? ' is-panning' : ''}`}
-          ref={canvasRef}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerLeave}
-          onPointerDown={handleCanvasPointerDown}
-          onScroll={updateViewport}
-          onWheel={handleWheel}
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={handleDrop}
-        >
+        <div className="scheme-canvas-frame">
           <div
-            className={`scheme-surface${showGrid ? ' scheme-surface--grid' : ''}`}
-            style={{
-              width: `${surface.width * zoom}px`,
-              height: `${surface.height * zoom}px`,
-              backgroundSize: `${SCHEME_GRID * 2 * zoom}px ${SCHEME_GRID * 2 * zoom}px`,
-            }}
+            className={`scheme-canvas${panning ? ' is-panning' : ''}`}
+            ref={canvasRef}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerLeave}
+            onPointerLeave={handlePointerLeave}
+            onPointerDown={handleCanvasPointerDown}
+            onScroll={updateViewport}
+            onWheel={handleWheel}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={handleDrop}
           >
-            <svg
-              className="scheme-links"
-              viewBox={`0 0 ${surface.width} ${surface.height}`}
-              preserveAspectRatio="none"
-              role="group"
-              aria-label="Связи структурной схемы"
+            <div
+              ref={stageRef}
+              className={`scheme-stage${showGrid ? ' scheme-stage--grid' : ''}`}
+              style={{ backgroundSize: `${SCHEME_GRID * 2 * zoom}px ${SCHEME_GRID * 2 * zoom}px` }}
             >
-              <defs>
-                <marker id="scheme-arrow" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto">
-                  <path d="M 0 0 L 10 5 L 0 10 z" />
-                </marker>
-                <marker
-                  id="scheme-arrow-draft"
-                  viewBox="0 0 10 10"
-                  refX="9.2"
-                  refY="5"
-                  markerWidth="11"
-                  markerHeight="11"
-                  markerUnits="userSpaceOnUse"
-                  orient="auto"
-                >
-                  <path d="M 0 0 L 10 5 L 0 10 z" />
-                </marker>
-              </defs>
-              {links.map((link) => {
-                const from = nodeById.get(link.from);
-                const to = nodeById.get(link.to);
-                if (!from || !to || from.hidden || to.hidden || link.hidden) {
-                  return null;
-                }
-
-                const related = selection?.type === 'node' && (link.from === selection.id || link.to === selection.id);
-                const path = curvedLinkPath(from, to);
-                const selected = selection?.type === 'link' && selection.id === link.id;
-                return (
-                  <g
-                    className="scheme-link-control"
-                    key={link.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Связь: ${from.label} → ${to.label}`}
-                    aria-pressed={selected}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setSelection({ type: 'link', id: link.id });
-                        openLinkPicker(link.id);
-                      }
-                    }}
-                    onPointerDown={(event) => {
-                      event.stopPropagation();
-                      setSelection({ type: 'link', id: link.id });
-                    }}
-                  >
-                    <path d={path} className="scheme-link-hit" aria-hidden="true" />
-                    <path d={path} className={`scheme-link${selected ? ' is-selected' : ''}${related ? ' is-related' : ''}`} markerEnd="url(#scheme-arrow)" />
-                  </g>
-                );
-              })}
-              {connectionDrag ? (
-                <path
-                  className={`scheme-link-draft ${connectionTarget ? 'is-connectable' : ''}`}
-                  d={`M ${connectionDrag.start.x} ${connectionDrag.start.y} L ${connectionDrag.current.x} ${connectionDrag.current.y}`}
-                  markerEnd="url(#scheme-arrow-draft)"
-                />
-              ) : null}
-            </svg>
-
-            {visibleNodes.map((node) => {
-              const isSelected = selection?.type === 'node' && selection.id === node.id;
-              const metrics = nodeMetrics.get(node.id);
-              return (
-                <Fragment key={node.id}>
-                  <SchemeNodeView
-                    node={node}
-                    zoom={zoom}
-                    isSelected={isSelected}
-                    isConnectionTarget={connectionTarget?.id === node.id}
-                    showPorts={isSelected || Boolean(connectionDrag)}
-                    onPointerDown={handleNodePointerDown}
-                    onPortPointerDown={handlePortPointerDown}
-                    onOpen={() => openSchemeNode(node.id)}
-                  />
-                  {metrics && (
-                    <div
-                      className="scheme-node-metrics"
-                      aria-label={`Показатели блока ${node.label}`}
-                      role="group"
-                      style={{ left: node.x * zoom, top: (node.y + node.height) * zoom + 2, width: node.width * zoom }}
-                      onPointerDown={(event) => event.stopPropagation()}
-                    >
-                      {metrics.map((metric) => {
-                        const title =
-                          metric.kind === 'facility'
-                            ? `Загрузка ${metric.entity} — ${metric.value}`
-                            : `Среднее ожидание ${metric.entity} — ${metric.value} ${project ? 'ед. времени' : 'мин'}`;
-                        return (
-                          <button
-                            key={`${metric.section}/${metric.entity}`}
-                            type="button"
-                            title={title}
-                            aria-label={`${title}, открыть строку отчёта`}
-                            onClick={() => openMetricReportRow(metric.section, metric.entity)}
-                          >
-                            <span className="scheme-node-metrics__entity">{metric.entity}</span>
-                            <strong>{metric.value}</strong>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </Fragment>
-              );
-            })}
-
-            {connectionDrag && connectionTarget ? (
               <div
-                className="scheme-connection-tooltip"
+                ref={surfaceRef}
+                className="scheme-surface"
                 style={{
-                  left: `${Math.min((surface.width - TOOLTIP_RIGHT_MARGIN) * zoom, connectionDrag.current.x * zoom + 18)}px`,
-                  top: `${Math.max(8, connectionDrag.current.y * zoom - 8)}px`,
+                  width: `${surface.width * zoom}px`,
+                  height: `${surface.height * zoom}px`,
                 }}
               >
-                <strong>Элементарный ТЭБ: {connectionTarget.label}</strong>
-                <span>Класс: {connectionTarget.className || connectionTarget.label}</span>
+                <svg
+                  className="scheme-links"
+                  viewBox={`0 0 ${surface.width} ${surface.height}`}
+                  preserveAspectRatio="none"
+                  role="group"
+                  aria-label="Связи структурной схемы"
+                >
+                  <defs>
+                    <marker
+                      id="scheme-arrow"
+                      viewBox="0 0 10 10"
+                      refX="9.2"
+                      refY="5"
+                      markerWidth="11"
+                      markerHeight="11"
+                      markerUnits="userSpaceOnUse"
+                      orient="auto"
+                    >
+                      <path d="M 0 0 L 10 5 L 0 10 z" />
+                    </marker>
+                    <marker
+                      id="scheme-arrow-draft"
+                      viewBox="0 0 10 10"
+                      refX="9.2"
+                      refY="5"
+                      markerWidth="11"
+                      markerHeight="11"
+                      markerUnits="userSpaceOnUse"
+                      orient="auto"
+                    >
+                      <path d="M 0 0 L 10 5 L 0 10 z" />
+                    </marker>
+                  </defs>
+                  {links.map((link) => {
+                    const from = nodeById.get(link.from);
+                    const to = nodeById.get(link.to);
+                    if (!from || !to || from.hidden || to.hidden || link.hidden) {
+                      return null;
+                    }
+
+                    const related = selection?.type === 'node' && (link.from === selection.id || link.to === selection.id);
+                    const stored = projectLinks.get(link.id);
+                    const output =
+                      stored && nodePorts.get(from.id)?.find((port) => port.direction === 'output' && (port.boundary || port.portId === stored.FromPortId));
+                    const input =
+                      stored && nodePorts.get(to.id)?.find((port) => port.direction === 'input' && (port.boundary || port.portId === stored.ToPortId));
+                    const path = output && input ? linkThroughPorts(from, to, output, input) : curvedLinkPath(from, to);
+                    const selected = selection?.type === 'link' && selection.id === link.id;
+                    return (
+                      <g
+                        className={`scheme-link-control${sourceIssue?.LinkId === link.id ? ' is-source-issue' : ''}`}
+                        key={link.id}
+                        role="button"
+                        tabIndex={0}
+                        data-scheme-link-id={link.id}
+                        aria-label={`Связь: ${from.label} → ${to.label}`}
+                        aria-describedby={sourceIssue?.LinkId === link.id ? 'scheme-source-issue' : undefined}
+                        aria-pressed={selected}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            setSelection({ type: 'link', id: link.id });
+                            openLinkPicker(link.id);
+                          }
+                        }}
+                        onPointerDown={(event) => {
+                          event.stopPropagation();
+                          setSelection({ type: 'link', id: link.id });
+                        }}
+                      >
+                        <path d={path} className="scheme-link-hit" aria-hidden="true" />
+                        <path
+                          d={path}
+                          className={`scheme-link${selected ? ' is-selected' : ''}${related ? ' is-related' : ''}`}
+                          markerEnd="url(#scheme-arrow)"
+                        />
+                      </g>
+                    );
+                  })}
+                  {connectionDrag ? (
+                    <path
+                      className={`scheme-link-draft ${connectionTarget && nodePorts.get(connectionTarget.id)?.some((port) => port.direction === 'input' && !getPortError(port)) ? 'is-connectable' : ''}`}
+                      d={`M ${connectionDrag.start.x} ${connectionDrag.start.y} L ${connectionDrag.current.x} ${connectionDrag.current.y}`}
+                      markerEnd="url(#scheme-arrow-draft)"
+                    />
+                  ) : null}
+                </svg>
+
+                {visibleNodes.map((node) => {
+                  const isSelected = selection?.type === 'node' && selection.id === node.id;
+                  const metrics = nodeMetrics.get(node.id);
+                  const issue =
+                    sourceIssue?.NodeId === node.id && sourceIssue ? { portId: sourceIssue.PortId, direction: sourceIssue.PortDirection } : undefined;
+                  const ports = (nodePorts.get(node.id) ?? []).filter((port) => isSelected || (outputPort && port.direction === 'input'));
+                  return (
+                    <Fragment key={node.id}>
+                      <SchemeNodeView
+                        node={node}
+                        zoom={zoom}
+                        isSelected={isSelected}
+                        isGrouped={groupIds.includes(node.id)}
+                        isConnectionTarget={connectionTarget?.id === node.id || portTarget?.id === node.id}
+                        ports={ports}
+                        portError={getPortError}
+                        issue={issue}
+                        onPointerDown={handleNodePointerDown}
+                        onSelect={(addToGroup) => chooseNode(node, addToGroup)}
+                        onPortPointerDown={handlePortPointerDown}
+                        onPortActivate={activatePort}
+                        onOpen={() => openSchemeNode(node.id)}
+                      />
+                      {metrics && (
+                        <div
+                          className="scheme-node-metrics"
+                          aria-label={`Показатели блока ${node.label}`}
+                          role="group"
+                          style={{ left: node.x * zoom, top: (node.y + node.height) * zoom + 2, width: node.width * zoom }}
+                          onPointerDown={(event) => event.stopPropagation()}
+                        >
+                          {metrics.map((metric) => {
+                            const title =
+                              metric.kind === 'facility'
+                                ? `Загрузка ${metric.entity} — ${metric.value}`
+                                : `Среднее ожидание ${metric.entity} — ${metric.value} ${project ? 'ед. времени' : 'мин'}`;
+                            return (
+                              <button
+                                key={`${metric.section}/${metric.entity}`}
+                                type="button"
+                                title={title}
+                                aria-label={`${title}, открыть строку отчёта`}
+                                onClick={() => openMetricReportRow(metric.section, metric.entity)}
+                              >
+                                <span className="scheme-node-metrics__entity">{metric.entity}</span>
+                                <strong>{metric.value}</strong>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Fragment>
+                  );
+                })}
+
+                {!metricsVisible && <div className="scheme-caption">Состояние моделирования: {SIMULATION_STATE_LABELS[simulationState]}</div>}
               </div>
-            ) : null}
-
-            {!metricsVisible && <div className="scheme-caption">Состояние моделирования: {SIMULATION_STATE_LABELS[simulationState]}</div>}
+            </div>
           </div>
-        </div>
 
-        <div className="scheme-toolbar" role="toolbar" aria-label="Вид схемы" onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" title="Уменьшить (Ctrl −)" aria-label="Уменьшить" onClick={() => zoomTo(zoom - SCHEME_ZOOM_STEP * 2)}>
-            −
-          </button>
-          <button type="button" className="scheme-toolbar__zoom" title="Масштаб 100 %" aria-label="Масштаб 100 %" onClick={() => zoomTo(1)}>
-            {Math.round(zoom * 100)} %
-          </button>
-          <button type="button" title="Увеличить (Ctrl +)" aria-label="Увеличить" onClick={() => zoomTo(zoom + SCHEME_ZOOM_STEP * 2)}>
-            +
-          </button>
-          <button type="button" title="Показать всю схему (Ctrl 0)" onClick={fitScheme}>
-            Вписать
-          </button>
-          <button type="button" className={showGrid ? 'is-active' : ''} aria-pressed={showGrid} title="Сетка" onClick={() => setShowGrid((value) => !value)}>
-            Сетка
-          </button>
-          <button
-            type="button"
-            className={snap ? 'is-active' : ''}
-            aria-pressed={snap}
-            title="Привязка к сетке при перемещении"
-            onClick={() => setSnap((value) => !value)}
-          >
-            Привязка
-          </button>
-        </div>
+          <div className="scheme-toolbar" role="toolbar" aria-label="Вид схемы" onPointerDown={(event) => event.stopPropagation()}>
+            <button type="button" title="Уменьшить (Ctrl −)" aria-label="Уменьшить" onClick={() => zoomTo(zoom - SCHEME_ZOOM_STEP * 2)}>
+              −
+            </button>
+            <button type="button" className="scheme-toolbar__zoom" title="Масштаб 100 %" aria-label="Масштаб 100 %" onClick={() => zoomTo(1)}>
+              {Math.round(zoom * 100)} %
+            </button>
+            <button type="button" title="Увеличить (Ctrl +)" aria-label="Увеличить" onClick={() => zoomTo(zoom + SCHEME_ZOOM_STEP * 2)}>
+              +
+            </button>
+            <button type="button" title="Показать всю схему (Ctrl 0)" onClick={fitScheme}>
+              Вписать
+            </button>
+            <button type="button" className={showGrid ? 'is-active' : ''} aria-pressed={showGrid} title="Сетка" onClick={() => setShowGrid((value) => !value)}>
+              Сетка
+            </button>
+            <button
+              type="button"
+              className={snap ? 'is-active' : ''}
+              aria-pressed={snap}
+              title="Привязка к сетке при перемещении"
+              onClick={() => setSnap((value) => !value)}
+            >
+              Привязка
+            </button>
+          </div>
 
-        <SchemeMinimap nodes={visibleNodes} links={links} surface={surface} viewport={viewport} onNavigate={scrollToPoint} />
-        <div className="scheme-hint">Перетаскивание фона — прокрутка · Ctrl + колесо — масштаб · стрелки — сдвиг ТЭБа · Delete — удалить</div>
+          <SchemeMinimap nodes={visibleNodes} links={links} surface={surface} viewport={viewport} onNavigate={scrollToPoint} />
+          <div className="scheme-hint">Перетаскивание фона — прокрутка · Ctrl + колесо — масштаб · стрелки — сдвиг ТЭБа · Delete — удалить</div>
+        </div>
       </div>
       {(pickerTarget === 'canvas' || insertionLink) && (
         <SchemeLibraryPicker

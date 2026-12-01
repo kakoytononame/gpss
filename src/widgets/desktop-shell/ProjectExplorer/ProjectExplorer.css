@@ -8,6 +8,21 @@
   background: #fff;
   overflow: hidden;
 }
+.library-instances {
+  margin: 3px 6px 6px 16px;
+}
+.library-instances ul {
+  padding-left: 12px;
+  margin: 4px 0;
+}
+.library-instances li button {
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  color: #15598a;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 
 .project-explorer__panel {
   min-width: 0;
