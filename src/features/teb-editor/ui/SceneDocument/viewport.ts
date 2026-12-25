@@ -75,7 +75,7 @@ interface Display {
   tokens: THREE.Mesh[];
 }
 
-export function createViewport(host: HTMLDivElement, select: (id: number | null) => void, move: (id: number, x: number, z: number) => void) {
+export function createViewport(host: HTMLDivElement, select: (id: number | null) => void, move: (id: number, x: number, z: number) => void, drop: () => void) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   const canvas = renderer.domElement;
   canvas.setAttribute('aria-label', '3D-макет системы');
@@ -226,6 +226,7 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
   function up(event: PointerEvent) {
     if (event.pointerId !== dragged?.pointer) return;
     dragged = undefined;
+    drop();
     controls.enabled = true;
   }
   canvas.addEventListener('pointerdown', down, true);

@@ -3,8 +3,15 @@ import { initialItems, readItems } from './catalog';
 import { cleanRoutes, manualRoute, routeBinding, startOf, steps } from './routes';
 export { steps } from './routes';
 
-export const defaultFlow = { interval: 4, horizon: 120 };
-export type Flow = typeof defaultFlow;
+export interface Flow {
+  interval: number;
+  horizon: number;
+  spread?: number;
+  exponential?: boolean;
+  seed?: number;
+  batch?: number;
+}
+export const defaultFlow: Flow = { interval: 4, horizon: 120 };
 export type StationItem = SceneItem & { station: Station };
 export type Source = 'line' | 'demo' | 'current';
 
@@ -71,7 +78,17 @@ export function flowProblem(flow: Flow) {
     flow.horizon > 1000000
   )
     return 'Укажите интервал от 0,01 до 100 000 и время прогона больше интервала, до 1 000 000.';
-  if (Math.ceil(flow.horizon / flow.interval) > 10000)
+  if (
+    (flow.exponential !== undefined && typeof flow.exponential !== 'boolean') ||
+    !validSpread(flow.spread, flow.interval) ||
+    (flow.exponential && flow.spread)
+  )
+    return 'Разброс поступления должен быть меньше интервала и равен нулю для экспоненциального закона.';
+  if (flow.seed !== undefined && (!Number.isInteger(flow.seed) || flow.seed < 1 || flow.seed > 2147483646))
+    return 'Начальное число генератора должно быть целым от 1 до 2 147 483 646.';
+  if (flow.batch !== undefined && (!Number.isInteger(flow.batch) || flow.batch < 1 || flow.batch > 10000))
+    return 'Размер партии должен быть целым от 1 до 10 000.';
+  if (!flow.batch && Math.ceil(flow.horizon / flow.interval) > 10000)
     return 'За один прогон допускается до 10 000 поступлений. Увеличьте интервал или сократите время прогона.';
   return '';
 }
@@ -87,6 +104,13 @@ function validSpread(value: number | undefined, base: number) {
 }
 
 function stationProblem(s: Station) {
+  if (
+    (s.exponential !== undefined && typeof s.exponential !== 'boolean') ||
+    (s.noWait !== undefined && typeof s.noWait !== 'boolean') ||
+    (s.exponential && s.spread) ||
+    (s.noWait && s.limit)
+  )
+    return 'Этап ' + s.order + '. Проверьте закон обслуживания и режим ожидания.';
   if (
     !Number.isFinite(s.duration) ||
     s.duration < 0.01 ||
@@ -113,6 +137,8 @@ export function validStation(s: Station) {
 }
 
 export function storableItems(items: SceneItem[], previous: SceneItem[]) {
+  // Не применять миграцию старого шаблона к сцене, в которой нет ни одного этапа.
+  if (items.every((item) => item.station === undefined)) return items.map((item) => ({ ...item, station: null }));
   return items.map((item) => {
     const current: Station | null | undefined = item.station;
     if (!current || validStation(current)) return item;
@@ -124,6 +150,8 @@ export function storableItems(items: SceneItem[], previous: SceneItem[]) {
             duration: prior.duration,
             channels: prior.channels,
             limit: prior.limit,
+            ...(prior.exponential ? { exponential: true } : {}),
+            ...(prior.noWait ? { noWait: true } : {}),
             ...(prior.spread ? { spread: prior.spread } : {}),
             ...(prior.transfer ? { transfer: prior.transfer } : {}),
             ...(prior.transferSpread ? { transferSpread: prior.transferSpread } : {}),
@@ -247,8 +275,10 @@ export function lineText(route: StationItem[], flow: Flow) {
   if (problem) throw new Error(problem);
   const manual = manualRoute(route);
   const byId = new Map(route.map((item) => [item.id, item]));
+  const interval = flow.exponential ? '(Exponential(1,0,' + flow.interval + '))' : String(flow.interval);
+  const batch = flow.batch ?? (flow.exponential || flow.spread ? 10000 : undefined);
   const defs: string[] = [],
-    main = ['GENERATE ' + flow.interval],
+    main = ['GENERATE ' + interval + (flow.spread ? ',' + flow.spread : '') + (batch ? (flow.spread ? ',,' : ',,,') + batch : '')],
     overflow: string[] = [],
     outputIds = new Set<number>();
   if (manual) {
@@ -269,8 +299,11 @@ export function lineText(route: StationItem[], flow: Flow) {
     const { order: n, channels, duration, limit, spread = 0, transfer = 0, transferSpread = 0 } = item.station;
     const step = manual ? 'STEP' + n + ' ' : '';
     defs.push('UNIT' + n + ' STORAGE ' + channels);
-    if (limit > 0) {
-      main.push(step + 'TEST L Q$WAIT' + n + ',' + limit + ',OVER' + n, 'QUEUE WAIT' + n);
+    if (limit > 0 || item.station.noWait) {
+      const capacity = item.station.noWait ? 'Q$BUSY' + n + ',' + channels : 'Q$WAIT' + n + ',' + limit;
+      // В тот же момент сначала освобождаются каналы с завершённым обслуживанием.
+      if (item.station.noWait) main.push(step + 'BUFFER');
+      main.push((item.station.noWait ? '' : step) + 'TEST L ' + capacity + ',OVER' + n, 'QUEUE WAIT' + n);
       overflow.push('OVER' + n + ' QUEUE LOSS' + n, 'TERMINATE');
     } else {
       main.push(step + 'QUEUE WAIT' + n);
@@ -279,7 +312,7 @@ export function lineText(route: StationItem[], flow: Flow) {
       'ENTER UNIT' + n,
       'DEPART WAIT' + n,
       'QUEUE BUSY' + n,
-      spread > 0 ? 'ADVANCE ' + duration + ',' + spread : 'ADVANCE ' + duration,
+      item.station.exponential ? 'ADVANCE (Exponential(1,0,' + duration + '))' : spread > 0 ? 'ADVANCE ' + duration + ',' + spread : 'ADVANCE ' + duration,
       'DEPART BUSY' + n,
       'LEAVE UNIT' + n,
     );
@@ -304,7 +337,9 @@ export function lineText(route: StationItem[], flow: Flow) {
 
   if (!manual) main.push('TERMINATE');
   const exits = Array.from(outputIds, (id) => ['EXIT' + id + ' QUEUE OUT' + id, 'TERMINATE']).flat();
-  return [...defs, ...main, ...overflow, ...exits, 'GENERATE ' + flow.horizon, 'TERMINATE 1', 'START 1'].join('\n');
+  return [...defs, ...main, ...overflow, ...exits, 'GENERATE ' + flow.horizon, 'TERMINATE 1', ...(flow.seed ? ['RMULT ' + flow.seed] : []), 'START 1'].join(
+    '\n',
+  );
 }
 
 export function lineBinding(item: SceneItem, route: StationItem[]) {

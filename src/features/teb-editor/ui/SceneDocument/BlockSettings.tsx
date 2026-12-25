@@ -78,9 +78,20 @@ export function BlockSettings({ items = [], item, route, source, view, change }:
                   </select>
                 </label>
               )}
+              <label>
+                Закон обслуживания
+                <select
+                  aria-label="Закон обслуживания"
+                  value={station.exponential ? 'exp' : 'uniform'}
+                  onChange={(e) => updateStation({ ...station, exponential: e.target.value === 'exp', spread: 0 })}
+                >
+                  <option value="uniform">Фиксированное время или разброс</option>
+                  <option value="exp">Экспоненциальный</option>
+                </select>
+              </label>
               <div style={fieldRowStyle}>
                 <label>
-                  Время обработки
+                  {station.exponential ? 'Среднее время' : 'Время обработки'}
                   <input
                     type="number"
                     min=".01"
@@ -97,6 +108,7 @@ export function BlockSettings({ items = [], item, route, source, view, change }:
                     min="0"
                     max="100000"
                     step="any"
+                    disabled={station.exponential}
                     value={station.spread ?? 0}
                     onChange={(e) => updateStation({ ...station, spread: Number(e.target.value) })}
                   />
@@ -151,14 +163,22 @@ export function BlockSettings({ items = [], item, route, source, view, change }:
                     type="number"
                     min="0"
                     max="10000"
+                    disabled={station.noWait}
                     value={station.limit}
                     onChange={(e) => updateStation({ ...station, limit: Number(e.target.value) })}
                   />
                 </label>
               </div>
+              <label className="scene-checkbox">
+                <input type="checkbox" checked={!!station.noWait} onChange={(e) => updateStation({ ...station, noWait: e.target.checked, limit: 0 })} />
+                Отказ без ожидания
+              </label>
               <p>
-                При времени 5 и разбросе ±1 длительность равномерно распределена от 4 до 6. Передача 0 означает мгновенный переход. Если мест 0, очередь не
-                ограничена. При заполненной очереди новая заявка получает отказ.
+                {station.exponential ? 'Задайте среднее время обслуживания.' : 'При времени 5 и разбросе ±1 обработка займёт от 4 до 6 единиц времени.'}{' '}
+                Передача 0 означает мгновенный переход.{' '}
+                {station.noWait
+                  ? 'При занятых каналах заявка сразу получает отказ.'
+                  : 'Ноль мест означает неограниченную очередь. При заполненной очереди заявка получает отказ.'}
               </p>
             </>
           )}

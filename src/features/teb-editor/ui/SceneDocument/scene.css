@@ -698,3 +698,232 @@
     max-width: 118px;
   }
 }
+.scene-tools,
+.scene-result-actions,
+.scene-experiment header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.scene-tools button[title] {
+  font-size: 18px;
+  padding: 1px 6px;
+  line-height: 1;
+}
+.scene-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.scene-flow small {
+  line-height: 1.45;
+  color: #496175;
+  font-size: 12px;
+}
+.scene-experiment {
+  width: min(770px, 96vw);
+  max-width: 96vw;
+  max-height: min(86vh, 760px);
+  padding: 0;
+  background: #fff;
+  color: #19344b;
+  border: 1px solid #aebfce;
+  border-radius: 6px;
+  box-shadow: 0 10px 38px #12345135;
+}
+.scene-experiment[open] {
+  display: flex;
+  flex-direction: column;
+}
+.scene-experiment::backdrop {
+  background: #102f4954;
+}
+.scene-experiment header {
+  justify-content: space-between;
+  font-size: 15px;
+  background: #edf4fa;
+  padding: 9px 14px;
+  border-bottom: 1px solid #bacbd8;
+}
+.scene-experiment header button {
+  font-size: 18px;
+  padding: 1px 9px;
+}
+.scene-experiment .scene-tabs {
+  padding: 9px 14px;
+}
+.scene-experiment .scene-tabs [aria-pressed='true'] {
+  font-weight: 600;
+}
+.scene-experiment-body {
+  padding: 15px;
+  overflow: auto;
+  min-height: 0;
+}
+.scene-experiment .scene-flow {
+  gap: 14px;
+}
+.scene-experiment h4 {
+  font-size: 14px;
+  margin: 17px 0 9px;
+}
+.scene-experiment h4:first-child {
+  margin-top: 0;
+}
+.scene-experiment p {
+  line-height: 1.5;
+  margin: 10px 0;
+  color: #415d75;
+}
+.scene-experiment p[role='alert'] {
+  background: #fff1cf;
+  color: #834007;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.scene-experiment pre {
+  padding: 12px;
+  background: #f2f6fa;
+  font:
+    13px/1.5 Consolas,
+    monospace;
+  overflow: auto;
+}
+.scene-experiment .scene-primary,
+.scene-experiment .scene-primary:hover:not(:disabled) {
+  background: #09649f;
+  color: white;
+  border-color: #09649f;
+  font-weight: 600;
+}
+.scene-import {
+  border: 1px solid #95bddb;
+  padding: 0 12px 12px;
+  background: #eff8ff;
+  border-radius: 4px;
+}
+.scene-result-actions {
+  flex-wrap: wrap;
+}
+.scene-result-actions input {
+  width: 65px;
+  padding: 6px;
+  border: 1px solid #afc4d6;
+  border-radius: 4px;
+}
+.scene-experiment .scene-tabs {
+  flex-wrap: wrap;
+}
+.scene-result-table {
+  overflow: auto;
+}
+.scene-result-table table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.scene-result-table :is(td, th) {
+  border: 1px solid #d5e0ed;
+  padding: 6px;
+  text-align: right;
+}
+.scene-result-table td {
+  white-space: nowrap;
+}
+.scene-result-table th {
+  background: #edf4fa;
+}
+.scene-result-table :is(td, th):first-child {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 105px;
+}
+.scene-file-picker {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  overflow: hidden;
+  padding: 5px 8px;
+  min-height: 30px;
+  border: 1px solid #bacbd8;
+  border-radius: 4px;
+}
+.scene-file-picker:focus-within {
+  outline: 2px solid #09649f;
+}
+.scene-file-picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  cursor: pointer;
+}
+.scene-experiment h4.scene-stage-heading {
+  margin-top: 16px;
+}
+@media (max-width: 1240px) {
+  .scene-toolbar .scene-count {
+    display: none;
+  }
+  .scene-toolbar select {
+    max-width: 20%;
+  }
+}
+@media (max-width: 760px) {
+  .scene-tools {
+    grid-column: 1/-1;
+    grid-row: 2;
+    justify-self: end;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  .scene-editor[data-connecting='false'] .scene-toolbar select:first-of-type {
+    grid-column: 1/-1;
+    min-width: 0;
+    width: calc(100% - 157px);
+  }
+  .scene-stage-table :is(tbody, tr) {
+    display: block;
+  }
+  .scene-stage-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .scene-stage-table tr {
+    margin-bottom: 8px;
+  }
+  .scene-stage-table td {
+    display: flex;
+    justify-content: space-between;
+    border-top: 0;
+  }
+  .scene-stage-table td:first-child {
+    background: #edf4fa;
+    font-weight: 600;
+    border-top: 1px solid #d5e0ed;
+  }
+  .scene-stage-table td:not(:first-child)::before {
+    content: attr(data-field);
+    color: #415d75;
+  }
+  .scene-experiment {
+    font-size: 12px;
+  }
+  .scene-experiment .scene-tabs,
+  .scene-experiment-body {
+    padding: 8px;
+  }
+  .scene-experiment .scene-tabs button {
+    min-width: max-content;
+    padding: 4px;
+  }
+  .scene-pair {
+    gap: 5px;
+  }
+}

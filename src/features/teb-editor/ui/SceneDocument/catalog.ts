@@ -270,6 +270,8 @@ export const demoLabels = { WAITING: 'В очереди', WORKING: 'В рабо�
 type Stage = keyof typeof demoLabels;
 type Placement = [kind: Kind, x: number, z: number, stage?: Stage, turns?: number];
 export interface Station {
+  exponential?: boolean;
+  noWait?: boolean;
   order: number;
   duration: number;
   channels: number;
@@ -764,6 +766,8 @@ export function readItems(key: string, name: string): SceneItem[] {
         return {
           ...item,
           station: {
+            ...(s.exponential === true ? { exponential: true } : {}),
+            ...(s.noWait === true ? { noWait: true } : {}),
             order: Number.isSafeInteger(s.order) && s.order > 0 ? s.order : 1,
             channels: Number.isSafeInteger(s.channels) && s.channels > 0 && s.channels <= 1000 ? s.channels : 1,
             duration: Number.isFinite(s.duration) && s.duration >= 0.01 && s.duration <= 100000 ? s.duration : 5,
@@ -781,7 +785,12 @@ export function readItems(key: string, name: string): SceneItem[] {
 }
 
 export function newItem(items: SceneItem[], kind: Kind): SceneItem {
-  const id = Math.max(-1, ...items.map((i) => i.id)) + 1;
+  let id = Math.max(-1, ...items.map((i) => i.id)) + 1;
+  if (!Number.isSafeInteger(id)) {
+    const occupied = new Set(items.map((item) => item.id));
+    id = 0;
+    while (occupied.has(id)) id++;
+  }
   const cells = Array.from({ length: 35 }, (_, i) => ({ x: ((i % 7) - 3) * 2, z: (Math.floor(i / 7) - 2) * 2 }));
   const distance = (x: number, z: number) => Math.min(...items.map((i) => Math.hypot(i.x - x, i.z - z)));
   cells.sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z));

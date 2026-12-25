@@ -4,6 +4,7 @@ import { bindingFor } from './playback';
 import { lineBinding, type Flow, type StationItem } from './line';
 import type { useSceneRun } from './useSceneRun';
 import { formatValue, reading } from './timeline';
+import { FlowSettings } from './FlowSettings';
 import { BlockSettings } from './BlockSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { QueueSnapshot } from './QueueSnapshot';
@@ -115,30 +116,7 @@ export function SceneInspector({ items, run, route, item, change, close, remove,
           </>
         ) : line ? (
           <>
-            <div className="scene-config">
-              <label>
-                Интервал поступления
-                <input
-                  type="number"
-                  step="any"
-                  min=".01"
-                  max="100000"
-                  value={flow.interval}
-                  onChange={(e) => onFlow({ ...flow, interval: Number(e.target.value) })}
-                />
-              </label>
-              <label>
-                Время прогона
-                <input
-                  type="number"
-                  step="any"
-                  min=".01"
-                  max="1000000"
-                  value={flow.horizon}
-                  onChange={(e) => onFlow({ ...flow, horizon: Number(e.target.value) })}
-                />
-              </label>
-            </div>
+            <FlowSettings flow={flow} onFlow={onFlow} />
             {!route.length ? (
               <p>Выберите на сцене первый блок обработки.</p>
             ) : (
@@ -160,7 +138,7 @@ export function SceneInspector({ items, run, route, item, change, close, remove,
                         </b>
                       </span>
                       <span>
-                        Время {i.station.duration} · Мест {i.station.limit || '∞'}
+                        Время {i.station.duration} · Мест {i.station.noWait ? '0' : i.station.limit || '∞'}
                       </span>
                       {!!i.station.transfer && (
                         <span>

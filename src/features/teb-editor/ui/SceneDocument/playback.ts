@@ -45,7 +45,9 @@ export async function runScene(url: string, text: string): Promise<SceneRun> {
   const api = createSimulationApi(url);
   const result = await api.createSession(text, '3D · Линия обслуживания', [], null, true);
   try {
-    if (!result.Success || !result.Report?.Charts.TimeSeries.length) throw new Error(result.RuntimeError || result.Errors[0]?.Message || 'Нет данных прогона.');
+    // У случайного потока первое поступление может оказаться за горизонтом прогона.
+    if (!result.Success || result.State !== 'completed' || !result.Report || result.Report.EndTime <= result.Report.StartTime)
+      throw new Error(result.RuntimeError || result.Errors[0]?.Message || 'Нет данных прогона.');
     const trace = result.SessionId ? await api.sceneTrace(result.SessionId).catch(() => null) : null;
     return { report: result.Report, trace };
   } finally {

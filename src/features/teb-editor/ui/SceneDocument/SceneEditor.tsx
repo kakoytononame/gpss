@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useReducer, useEffect, useMemo, useRef, useState } from 'react';
+import { editHistory, initialHistory } from './sceneHistory';
+import { SceneExperiment } from './SceneExperiment';
+import type { ExperimentResult } from './experimentReport';
 import { SceneLibrary } from './SceneLibrary';
 import { collections, itemTitle, layouts, newItem, sectors, categories, sectorForCategory, type SceneItem } from './catalog';
 import { createViewport } from './viewport';
 import { bindingFor } from './playback';
 import { configure, flowProblem, loadFlow, loadLine, removeItem, steps, storableItems, type Source } from './line';
 import { useSceneRun } from './useSceneRun';
+import { useSceneSeries } from './useSceneSeries';
 import { SceneInspector } from './SceneInspector';
 import { RoutePanel } from './RoutePanel';
 import { cleanRoutes, connect } from './routes';
@@ -16,7 +20,12 @@ interface Props {
 }
 
 export function SceneEditor({ name, storageKey, onChange }: Props) {
-  const [items, setItems] = useState(() => loadLine(storageKey, name));
+  const [history, dispatch] = useReducer(editHistory, storageKey, (key) => initialHistory({ items: loadLine(key, name), flow: loadFlow(key) }));
+  const { items, flow } = history.current;
+  const [experiment, setExperiment] = useState(false);
+  const [reference, setReference] = useState<{ scenario?: symbol; result: ExperimentResult } | null>(null);
+  const setItems = useCallback((items: SceneItem[]) => dispatch({ type: 'change', apply: (draft) => ({ ...draft, items }) }), []);
+  const savedFlow = useRef(flow);
   const savedItems = useRef(items);
   const [selected, setSelected] = useState<number | null>(null);
   const [library, setLibrary] = useState(() => window.innerWidth > 760);
@@ -38,11 +47,12 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
     narrow.addEventListener('change', hideLibrary);
     return () => narrow.removeEventListener('change', hideLibrary);
   }, []);
-  const [flow, setFlow] = useState(() => loadFlow(storageKey));
+
   const host = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof createViewport> | null>(null);
   const route = useMemo(() => steps(items), [items]);
   const run = useSceneRun(route, flow);
+  const series = useSceneSeries(route, flow);
   const { source, report, view, clock, start, end, speed, status } = run;
   const item = items.find((i) => i.id === selected);
   const pick = useCallback((id: number | null) => {
@@ -51,11 +61,38 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
     if (id !== null && window.innerWidth <= 1000) setLibrary(false);
   }, []);
   const update = useCallback((id: number, patch: Partial<SceneItem>) => {
-    setItems((list) => {
-      const updated = configure(list, id, patch);
-      return patch.station !== undefined || patch.observe !== undefined ? cleanRoutes(updated) : updated;
+    dispatch({
+      type: 'change',
+      drag: patch.x !== undefined ? id : undefined,
+      apply: (draft) => {
+        const list = draft.items;
+        const previous = list.find((i) => i.id === id);
+        if (!previous || (patch.x !== undefined && previous.x === patch.x && previous.z === patch.z)) return draft;
+        const updated = configure(list, id, patch);
+        return { ...draft, items: patch.station !== undefined || patch.observe !== undefined ? cleanRoutes(updated) : updated };
+      },
     });
   }, []);
+  const changeFlow = (next: typeof flow) => {
+    run.invalidate();
+    dispatch({ type: 'change', apply: (draft) => ({ ...draft, flow: next }) });
+  };
+  function restore(type: 'undo' | 'redo') {
+    finishConnecting();
+    pick(null);
+    run.invalidate();
+    dispatch({ type });
+  }
+  useEffect(() => {
+    if (savedFlow.current === flow || flowProblem(flow)) return;
+    try {
+      localStorage.setItem(storageKey + '/flow', JSON.stringify(flow));
+      savedFlow.current = flow;
+    } catch {
+      const frame = requestAnimationFrame(() => setLocalOnly(true));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [flow, storageKey]);
   useEffect(() => {
     if (savedItems.current === items) return;
     try {
@@ -73,7 +110,12 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
     if (!node) return;
     const frame = requestAnimationFrame(() => {
       try {
-        const view = createViewport(node, pick, (id, x, z) => update(id, { x, z }));
+        const view = createViewport(
+          node,
+          pick,
+          (id, x, z) => update(id, { x, z }),
+          () => dispatch({ type: 'drop' }),
+        );
         viewport.current = view;
         setReady(true);
       } catch {
@@ -160,7 +202,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
       setItems([...items, added]);
       pick(added.id);
     },
-    [items, pick],
+    [items, pick, setItems],
   );
   const missingBinding = !!report && source !== 'line' && items.length > 0 && !items.some((i) => view.data.has(bindingFor(i, source === 'demo') ?? ''));
   return (
@@ -211,6 +253,26 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             Связи
           </button>
         )}
+        {!connecting && (
+          <div className="scene-tools">
+            <button title="Отменить действие" aria-label="Отменить действие" disabled={!history.past.length || run.busy} onClick={() => restore('undo')}>
+              ↶
+            </button>
+            <button title="Повторить действие" aria-label="Повторить действие" disabled={!history.future.length || run.busy} onClick={() => restore('redo')}>
+              ↷
+            </button>
+            <button
+              disabled={run.busy}
+              onClick={() => {
+                if (source !== 'line') run.change('line');
+                else run.seek(clock);
+                setExperiment(true);
+              }}
+            >
+              Эксперимент
+            </button>
+          </div>
+        )}
         <span className="scene-spacer" />
         <span className="scene-count">На сцене · {items.length}</span>
         {!connecting && (
@@ -224,6 +286,29 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
           </select>
         )}
       </div>
+      {experiment && (
+        <SceneExperiment
+          series={series}
+          draft={history.current}
+          route={route}
+          run={run}
+          onFlow={changeFlow}
+          baseline={reference && reference.scenario === history.current.scenario ? reference.result : null}
+          onBaseline={(result) => setReference(result ? { scenario: history.current.scenario, result } : null)}
+          close={() => {
+            if (series.current?.running) series.stop();
+            setExperiment(false);
+          }}
+          load={(draft) => {
+            run.invalidate();
+            pick(null);
+            setLibrary(false);
+            const scenario = Symbol();
+            dispatch({ type: 'change', apply: () => ({ ...draft, scenario }) });
+            setExperiment(false);
+          }}
+        />
+      )}
       {connecting && (
         <div className="scene-connect-tip" role="status">
           <span>
@@ -300,16 +385,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             close={() => pick(null)}
             pick={pick}
             flow={flow}
-            onFlow={(next) => {
-              run.invalidate();
-              setFlow(next);
-              if (!flowProblem(next))
-                try {
-                  localStorage.setItem(storageKey + '/flow', JSON.stringify(next));
-                } catch {
-                  setLocalOnly(true);
-                }
-            }}
+            onFlow={changeFlow}
             change={(patch) => {
               if (!item) return;
               if (patch.station !== undefined || patch.observe !== undefined) run.invalidate();
