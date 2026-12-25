@@ -27,6 +27,7 @@ import nativeZoomOutIcon from '../../../shared/assets/icons/gpss-native/zoomout1
 import nativeZoomResetIcon from '../../../shared/assets/icons/gpss-native/zoomreset16.png';
 import modelSettingsIcon from '../../../shared/assets/icons/model-settings.png';
 import schemeIcon from '../../../shared/assets/icons/scheme.png';
+import sceneIcon from '../../../shared/assets/icons/scene.svg';
 import newModelIcon from '../../../shared/assets/icons/new-model.png';
 import newProjectIcon from '../../../shared/assets/icons/new-project.png';
 import openFileIcon from '../../../shared/assets/icons/open-file.png';
@@ -201,7 +202,10 @@ function createRibbonCommands(): RibbonCommands {
       {
         title: 'СМО',
         className: 'ribbon-group--queueing',
-        commands: [{ id: 'queueing', label: 'Конструктор СМО', icon: schemeIcon, onClick: () => activate('queueing') }],
+        commands: [
+          { id: 'queueing', label: 'Конструктор СМО', icon: schemeIcon, onClick: () => activate('queueing') },
+          { id: 'scene', label: '3D-сцена', icon: sceneIcon, onClick: () => activate('scene') },
+        ],
       },
       {
         title: 'Отладка',

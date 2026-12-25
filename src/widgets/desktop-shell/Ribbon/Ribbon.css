@@ -546,4 +546,9 @@
     width: 58px;
     font-size: 0.82rem;
   }
+
+  .ribbon-group--queueing .ribbon-command,
+  .ribbon-group--scheme .ribbon-command {
+    width: 88px;
+  }
 }

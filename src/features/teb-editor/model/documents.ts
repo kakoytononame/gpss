@@ -18,6 +18,7 @@ export const DOCUMENT_TITLES: Record<ActiveDocument, string> = {
   results: 'Результаты моделирования',
   'final-report': 'Итоговый отчёт',
   queueing: 'Конструктор СМО',
+  scene: '3D-сцена',
 };
 
 const DOCUMENT_STATUS_LABELS: Record<ActiveDocument, string> = {
@@ -36,6 +37,7 @@ const DOCUMENT_STATUS_LABELS: Record<ActiveDocument, string> = {
   results: 'результаты моделирования',
   'final-report': 'итоговый отчёт',
   queueing: 'конструктор систем массового обслуживания',
+  scene: '3D-сцена',
 };
 
 /** Project explorer nodes that open a document other than the TEB editor. */
@@ -53,6 +55,7 @@ const NODE_DOCUMENTS: Record<string, ActiveDocument> = {
   'results-root': 'results',
   'final-report': 'final-report',
   queueing: 'queueing',
+  scene: 'scene',
 };
 
 const DOCUMENT_NODES: Record<ActiveDocument, string> = {
@@ -71,6 +74,7 @@ const DOCUMENT_NODES: Record<ActiveDocument, string> = {
   results: 'results-root',
   'final-report': 'final-report',
   queueing: 'model-run',
+  scene: 'model-run',
 };
 
 export function nodeToDocument(nodeId: string): ActiveDocument {

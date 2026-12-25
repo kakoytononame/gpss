@@ -24,7 +24,8 @@ export type ActiveDocument =
   | 'dynamic-form'
   | 'results'
   | 'final-report'
-  | 'queueing';
+  | 'queueing'
+  | 'scene';
 export type SimulationState = 'idle' | 'running' | 'paused' | 'completed' | 'stopped' | 'error';
 export type RightPanelTab = 'properties' | 'teb-tests';
 export type ExplorerMode = 'project' | 'libraries';

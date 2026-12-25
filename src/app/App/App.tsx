@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { ProjectDraftRecovery } from '../../features/teb-editor/ui/ProjectsDocument/ProjectDraftRecovery';
 import { latestCanvasDraft, latestDraft } from '../../features/teb-editor/model/projectDrafts';
 import { ModelLogDocument } from '../../features/teb-editor/ui/ModelLogDocument/ModelLogDocument';
@@ -27,6 +27,8 @@ import { RightDockPanel } from '../../widgets/desktop-shell/RightDockPanel/Right
 import { Ribbon } from '../../widgets/desktop-shell/Ribbon/Ribbon';
 import './App.css';
 
+const SceneDocument = lazy(() => import('../../features/teb-editor/ui/SceneDocument/SceneDocument').then(({ SceneDocument }) => ({ default: SceneDocument })));
+
 const DOCUMENT_VIEWS: Record<ActiveDocument, () => ReactNode> = {
   editor: () => <TebEditorDocument />,
   scheme: () => <SchemeDocument />,
@@ -43,6 +45,17 @@ const DOCUMENT_VIEWS: Record<ActiveDocument, () => ReactNode> = {
   results: () => <ResultsDocument />,
   'final-report': () => <FinalReportDocument />,
   queueing: () => <QueueingDocument />,
+  scene: () => (
+    <Suspense
+      fallback={
+        <div className="empty-document-surface" role="status">
+          Загрузка 3D-сцены…
+        </div>
+      }
+    >
+      <SceneDocument />
+    </Suspense>
+  ),
 };
 
 function ActiveDocumentView() {

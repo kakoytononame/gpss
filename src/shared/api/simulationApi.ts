@@ -10,6 +10,7 @@ export interface SimulationMonitoring {
 }
 
 export interface SimulationApi {
+  closeSession: (sessionId: string) => Promise<void>;
   translate: (text: string) => Promise<SimulationResult>;
   createSession: (text: string, modelName: string, breakpointLines?: number[], monitoring?: SimulationMonitoring | null) => Promise<SimulationResult>;
   execute: (sessionId: string, command: string) => Promise<SimulationResult>;
@@ -24,6 +25,9 @@ export function createSimulationApi(apiBaseUrl: string, fetchImpl?: typeof fetch
   const post = (path: string, body: unknown) => request(`${SIMULATION_ROOT}${path}`, { method: 'POST', body: JSON.stringify(body) });
 
   return {
+    closeSession: async (id) => {
+      await request(`${SIMULATION_ROOT}/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    },
     translate: async (text) => (await post('/translate', { text })) as SimulationResult,
     createSession: async (text, modelName, breakpointLines = [], monitoring = null) =>
       (await post('/sessions', {
