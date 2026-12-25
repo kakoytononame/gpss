@@ -5,6 +5,7 @@ import { modelFor } from './models';
 import { bindingFor } from './playback';
 import { lineBinding, type Source, type StationItem } from './line';
 import { reading, formatValue, type Timeline } from './timeline';
+import { createTraffic } from './traffic';
 
 const previews = new Map<Kind, string>();
 
@@ -67,6 +68,7 @@ function disposeMeshes(root: THREE.Object3D) {
 }
 
 interface Display {
+  originalHeight: number;
   root: THREE.Group;
   label: HTMLSpanElement;
   height: number;
@@ -114,6 +116,11 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
   controls.maxZoom = 6;
   controls.screenSpacePanning = false;
   const displays = new Map<number, Display>();
+  // Отдельный слой с той же камерой сохраняет глубину между заявками,
+  // но не позволяет соседнему оборудованию перекрыть очередь.
+  const overlay = new THREE.Scene();
+  lighting(overlay);
+  const traffic = createTraffic(overlay, host, camera);
   const outline = new THREE.Box3Helper(new THREE.Box3(), 0x0065ba);
   outline.visible = false;
   scene.add(outline);
@@ -122,6 +129,10 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
   const v = new THREE.Vector3();
   function draw() {
     renderer.render(scene, camera);
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(overlay, camera);
+    renderer.autoClear = true;
     const placed: { x: number; y: number; width: number }[] = [];
     const width = host.clientWidth,
       height = host.clientHeight;
@@ -146,6 +157,7 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
       view.label.style.left = x + 'px';
       view.label.style.top = y + 'px';
     }
+    traffic.project(placed, width, height);
   }
   function home() {
     camera.zoom = 1;
@@ -220,6 +232,7 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
       if (items.some((i) => i.id === id && i.kind === d.root.userData.kind)) continue;
       d.label.remove();
       scene.remove(d.root);
+      traffic.sizes.delete(id);
       displays.delete(id);
     }
     outline.visible = false;
@@ -228,7 +241,10 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
       if (!d) {
         const root = original(item.kind).clone();
         root.userData = { id: item.id, kind: item.kind };
-        const height = new THREE.Box3().setFromObject(root).max.y;
+        const bounds = new THREE.Box3().setFromObject(root);
+        const height = bounds.max.y;
+        const extent = bounds.getSize(new THREE.Vector3());
+        traffic.sizes.set(item.id, { width: extent.x, depth: extent.z, base: 0 });
         const label = document.createElement('span');
         label.className = 'scene-label';
         host.append(label);
@@ -244,10 +260,14 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
           }
         }
         scene.add(root);
-        d = { root, height, label, tokens };
+        d = { root, originalHeight: height, height, label, tokens };
         displays.set(item.id, d);
       }
       const y = supportHeight(item, items);
+      traffic.sizes.get(item.id)!.base = y;
+      const scale = item.appearance?.scale ?? 1;
+      d.root.scale.copy(original(item.kind).scale).multiplyScalar(scale);
+      d.height = d.originalHeight * scale;
       d.root.position.set(item.x, y, item.z);
       d.root.rotation.y = (item.turns * Math.PI) / 2;
       if (item.id === selected) {
@@ -259,7 +279,8 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
     draw();
   }
 
-  function show(items: SceneItem[], view: Timeline, source: Source, time: number, route: StationItem[]) {
+  function show(items: SceneItem[], view: Timeline, source: Source, time: number, route: StationItem[], guides: boolean) {
+    traffic.show(items, view, source, time, route, guides);
     for (const item of items) {
       const d = displays.get(item.id);
       if (!d) continue;
@@ -277,14 +298,18 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
             : (view.blocks.get(key) ?? view.data.get(key)?.Name);
       const title = item.title?.trim() || name;
       const waiting = source === 'line' && item.station ? reading(view, 'queue:WAIT' + item.station.order, time) : null;
-      const label = current ? title + ' · ' + formatValue(current.value) + (waiting ? ' / ждут ' + waiting.value : '') : item.title?.trim() || '';
+      const label = item.appearance?.hideLabel
+        ? ''
+        : current
+          ? title + ' · ' + formatValue(current.value) + (waiting ? ' / ждут ' + waiting.value : '')
+          : item.title?.trim() || '';
       if (d.label.textContent !== label) {
         d.label.textContent = label;
         d.label.title = catalog[item.kind][0];
       }
       d.label.dataset.active = String(!!current && current.value > 0);
       d.tokens.forEach((t, n) => {
-        t.visible = !!current && current.value > n;
+        t.visible = (!view.available || item.kind === 'machine') && !!current && current.value > n;
         if (item.kind === 'belt' && current) t.position.set((current.progress - 0.5) * 2.6, 0.8, 0);
       });
     }
@@ -313,6 +338,7 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
         scene.remove(d.root);
       }
       originals.forEach(disposeMeshes);
+      traffic.dispose();
       disposeMeshes(scene);
       disposeMeshes(token);
       disposeMeshes(signal);

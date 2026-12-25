@@ -274,6 +274,18 @@ export interface Station {
   duration: number;
   channels: number;
   limit: number;
+  spread?: number;
+  transfer?: number;
+  transferSpread?: number;
+}
+export interface Appearance {
+  scale?: number;
+  marker?: 'parcel' | 'person' | 'ball';
+  markerScale?: number;
+  queueSide?: 'front' | 'back' | 'left' | 'right';
+  rowLength?: number;
+  hideLabel?: boolean;
+  showIds?: boolean;
 }
 export interface SceneItem {
   id: number;
@@ -286,6 +298,7 @@ export interface SceneItem {
   title?: string;
   station?: Station | null;
   observe?: number;
+  appearance?: Appearance;
 }
 
 export function itemTitle(item: SceneItem) {
@@ -685,6 +698,20 @@ export function supportHeight(item: SceneItem, items: SceneItem[]) {
     : 0;
 }
 
+function restoredAppearance(value: Appearance): Appearance {
+  const between = (n: number | undefined, low: number, high: number) => (n !== undefined && Number.isFinite(n) && n >= low && n <= high ? n : undefined);
+  return {
+    scale: between(value.scale, 0.4, 2),
+    markerScale: between(value.markerScale, 0.6, 1.6),
+    marker: value.marker === 'person' || value.marker === 'ball' || value.marker === 'parcel' ? value.marker : undefined,
+    queueSide:
+      value.queueSide === 'back' || value.queueSide === 'left' || value.queueSide === 'right' || value.queueSide === 'front' ? value.queueSide : undefined,
+    rowLength: Number.isInteger(value.rowLength) ? between(value.rowLength, 1, 8) : undefined,
+    hideLabel: value.hideLabel === true,
+    showIds: typeof value.showIds === 'boolean' ? value.showIds : undefined,
+  };
+}
+
 export function readItems(key: string, name: string): SceneItem[] {
   try {
     const data: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
@@ -707,7 +734,10 @@ export function readItems(key: string, name: string): SceneItem[] {
     )
       return data.map((item: SceneItem) => {
         const s = item.station;
+        if (item.appearance) item.appearance = restoredAppearance(item.appearance);
         if (!s) return item;
+        const delay = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n >= 0.01 && n <= 100000 ? n : 0);
+        const transfer = delay(s.transfer);
         return {
           ...item,
           station: {
@@ -715,6 +745,9 @@ export function readItems(key: string, name: string): SceneItem[] {
             channels: Number.isSafeInteger(s.channels) && s.channels > 0 && s.channels <= 1000 ? s.channels : 1,
             duration: Number.isFinite(s.duration) && s.duration >= 0.01 && s.duration <= 100000 ? s.duration : 5,
             limit: Number.isSafeInteger(s.limit) && s.limit >= 0 && s.limit <= 10000 ? s.limit : 0,
+            spread: delay(s.spread) < s.duration ? delay(s.spread) : 0,
+            transfer,
+            transferSpread: delay(s.transferSpread) < transfer ? delay(s.transferSpread) : 0,
           },
         };
       });

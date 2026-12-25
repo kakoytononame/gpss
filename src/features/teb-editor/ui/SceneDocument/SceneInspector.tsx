@@ -5,6 +5,7 @@ import { lineBinding, type Flow, type StationItem } from './line';
 import type { useSceneRun } from './useSceneRun';
 import { formatValue, reading } from './timeline';
 import { BlockSettings } from './BlockSettings';
+import { AppearanceSettings } from './AppearanceSettings';
 import { QueueSnapshot } from './QueueSnapshot';
 
 interface Props {
@@ -24,7 +25,7 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
   const line = source === 'line';
   const [metric, setMetric] = useState('');
   const key = item ? (line ? lineBinding(item, route) : bindingFor(item, source === 'demo')) : metric;
-  const [settings, setSettings] = useState(!key || !report);
+  const [tab, setTab] = useState(!key || !report ? 'settings' : 'state');
   const stage = item?.station?.order;
   const value = (key: string) => {
     const s = reading(view, key, clock);
@@ -44,16 +45,21 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
       </header>
       {item && (
         <div className="scene-tabs">
-          <button aria-pressed={settings} onClick={() => setSettings(true)}>
+          <button aria-pressed={tab === 'settings'} onClick={() => setTab('settings')}>
             Настройка
           </button>
-          <button aria-pressed={!settings} onClick={() => setSettings(false)}>
+          <button aria-pressed={tab === 'appearance'} onClick={() => setTab('appearance')}>
+            Вид
+          </button>
+          <button aria-pressed={tab === 'state'} onClick={() => setTab('state')}>
             Состояние
           </button>
         </div>
       )}
-      <div className="scene-inspector-body">
-        {item && settings ? (
+      <div className="scene-inspector-body" key={tab}>
+        {item && tab === 'appearance' ? (
+          <AppearanceSettings item={item} change={change} />
+        ) : item && tab === 'settings' ? (
           <>
             <BlockSettings item={item} route={route} source={source} view={view} change={change} />
             <div className="scene-in-out">
@@ -87,6 +93,7 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
                     </div>
                     {snapshot('queue:WAIT' + stage, 'Ожидают')}
                     {snapshot('queue:BUSY' + stage, 'В работе · каналов ' + item.station?.channels)}
+                    {!!item.station?.transfer && snapshot('queue:MOVE' + stage, 'В пути')}
                     {view.events.has('queue:LOSS' + stage) && snapshot('queue:LOSS' + stage, 'Отказы', true)}
                   </>
                 ) : (
@@ -142,6 +149,11 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
                       <span>
                         Время {i.station.duration} · Мест {i.station.limit || '∞'}
                       </span>
+                      {!!i.station.transfer && (
+                        <span>
+                          В пути <b>{value('queue:MOVE' + n)}</b> · Передача {i.station.transfer}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

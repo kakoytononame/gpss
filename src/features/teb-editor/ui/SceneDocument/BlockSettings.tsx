@@ -1,4 +1,4 @@
-import { catalog, demoLabels, itemTitle, type SceneItem } from './catalog';
+import { catalog, demoLabels, itemTitle, type SceneItem, type Station } from './catalog';
 import type { Source, StationItem } from './line';
 import type { Timeline } from './timeline';
 
@@ -10,11 +10,21 @@ interface Props {
   change: (patch: Partial<SceneItem>) => void;
 }
 
+const fieldRowStyle = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  gap: 8,
+  alignItems: 'end',
+} as const;
+
 export function BlockSettings({ item, route, source, view, change }: Props) {
-  const station = item.station;
+  const station: Station | null | undefined = item.station;
+  const updateStation = (next: Station) => change({ station: next });
   const role = station ? 'station' : item.observe === -1 ? 'output' : item.observe !== undefined ? 'watch' : 'none';
   const choices = route.filter((s) => s.id !== item.id);
   const binding = item.binding ?? '';
+  const transfer = station?.transfer ?? 0;
+  const transferSpread = station?.transferSpread ?? 0;
   return (
     <div className="scene-config">
       <label>
@@ -53,11 +63,7 @@ export function BlockSettings({ item, route, source, view, change }: Props) {
             <>
               <label>
                 Позиция в маршруте
-                <select
-                  aria-label="Позиция в маршруте"
-                  value={station.order}
-                  onChange={(e) => change({ station: { ...station, order: Number(e.target.value) } })}
-                >
+                <select aria-label="Позиция в маршруте" value={station.order} onChange={(e) => updateStation({ ...station, order: Number(e.target.value) })}>
                   {route.map((step, i) => (
                     <option value={i + 1} key={step.id}>
                       {i + 1} · {step.id === item.id ? 'текущая позиция' : itemTitle(step)}
@@ -65,38 +71,88 @@ export function BlockSettings({ item, route, source, view, change }: Props) {
                   ))}
                 </select>
               </label>
-              <label>
-                Время обработки
-                <input
-                  type="number"
-                  min=".01"
-                  max="100000"
-                  step="any"
-                  value={station.duration}
-                  onChange={(e) => change({ station: { ...station, duration: Number(e.target.value) } })}
-                />
-              </label>
-              <label>
-                Каналы обслуживания
-                <input
-                  type="number"
-                  min="1"
-                  max="1000"
-                  value={station.channels || ''}
-                  onChange={(e) => change({ station: { ...station, channels: Number(e.target.value) } })}
-                />
-              </label>
-              <label>
-                Места в очереди
-                <input
-                  type="number"
-                  min="0"
-                  max="10000"
-                  value={station.limit}
-                  onChange={(e) => change({ station: { ...station, limit: Number(e.target.value) } })}
-                />
-              </label>
-              <p>0 — без ограничения. Когда очередь заполнена, новая заявка покидает линию. Первой обслуживается самая ранняя заявка.</p>
+              <div style={fieldRowStyle}>
+                <label>
+                  Время обработки
+                  <input
+                    type="number"
+                    min=".01"
+                    max="100000"
+                    step="any"
+                    value={station.duration}
+                    onChange={(e) => updateStation({ ...station, duration: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Разброс обработки (±)
+                  <input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    step="any"
+                    value={station.spread ?? 0}
+                    onChange={(e) => updateStation({ ...station, spread: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <div style={fieldRowStyle}>
+                <label>
+                  Время передачи
+                  <input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    step="any"
+                    value={transfer}
+                    onChange={(e) => {
+                      const nextTransfer = Number(e.target.value);
+                      updateStation({
+                        ...station,
+                        transfer: nextTransfer,
+                        transferSpread: nextTransfer === 0 ? 0 : transferSpread,
+                      });
+                    }}
+                  />
+                </label>
+                <label>
+                  Разброс передачи (±)
+                  <input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    step="any"
+                    value={transferSpread}
+                    disabled={!(transfer > 0) && !(transferSpread > 0)}
+                    onChange={(e) => updateStation({ ...station, transferSpread: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <div style={fieldRowStyle}>
+                <label>
+                  Каналы обслуживания
+                  <input
+                    type="number"
+                    min="1"
+                    max="1000"
+                    value={station.channels || ''}
+                    onChange={(e) => updateStation({ ...station, channels: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Места в очереди
+                  <input
+                    type="number"
+                    min="0"
+                    max="10000"
+                    value={station.limit}
+                    onChange={(e) => updateStation({ ...station, limit: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <p>
+                При времени 5 и разбросе ±1 длительность равномерно распределена от 4 до 6. Передача 0 означает мгновенный переход. Если мест 0, очередь не
+                ограничена. При заполненной очереди новая заявка получает отказ.
+              </p>
             </>
           )}
           {role === 'watch' && (

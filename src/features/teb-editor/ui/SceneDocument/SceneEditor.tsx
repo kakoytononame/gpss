@@ -22,6 +22,15 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
   const [failed, setFailed] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
   const [overview, setOverview] = useState(false);
+  const [guides, setGuides] = useState(true);
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width:760px)');
+    const hideLibrary = () => {
+      if (narrow.matches) setLibrary(false);
+    };
+    narrow.addEventListener('change', hideLibrary);
+    return () => narrow.removeEventListener('change', hideLibrary);
+  }, []);
   const [flow, setFlow] = useState(() => loadFlow(storageKey));
   const host = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof createViewport> | null>(null);
@@ -69,7 +78,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
   }, [update, pick]);
 
   useEffect(() => viewport.current?.arrange(items, selected), [items, selected, ready]);
-  useEffect(() => viewport.current?.show(items, view, source, clock, route), [items, view, source, clock, route, ready]);
+  useEffect(() => viewport.current?.show(items, view, source, clock, route, guides), [items, view, source, clock, route, ready, guides]);
   const add = useCallback(
     (kind: SceneItem['kind']) => {
       const added = newItem(items, kind);
@@ -144,6 +153,9 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             !items.length && <div className="scene-notice">Выберите элемент в библиотеке, чтобы добавить его на площадку.</div>
           )}
           <div className="scene-camera">
+            <button aria-pressed={guides} onClick={() => setGuides(!guides)} title="Показать или скрыть линии движения">
+              Маршрут
+            </button>
             <button aria-label="Приблизить" onClick={() => viewport.current?.zoom(1.25)}>
               +
             </button>
@@ -152,7 +164,16 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             </button>
             <button onClick={() => viewport.current?.home()}>Общий вид</button>
           </div>
-          {!item && !overview && <span className="scene-hint">Тяните объект для перемещения, фон — для вращения. Колесо меняет масштаб.</span>}
+          {view.available ? (
+            <div className="scene-legend">
+              <span>Ожидание</span>
+              <span>В пути</span>
+              <span>В работе</span>
+              <span>Отказ</span>
+            </div>
+          ) : (
+            !item && !overview && <span className="scene-hint">Тяните объект для перемещения, фон — для вращения. Колесо меняет масштаб.</span>
+          )}
           {!item && !overview && missingBinding && <span className="scene-binding-hint">Выберите объект и назначьте ему показатель прогона.</span>}
         </div>
         {(item || overview) && (
@@ -215,7 +236,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
         />
         <output>{report ? clock.toFixed(1) + ' / ' + Number(end.toFixed(1)) : '— / —'}</output>
         <select aria-label="Скорость воспроизведения" value={speed} onChange={(e) => run.setSpeed(Number(e.target.value))}>
-          {[1, 2, 4, 8, 16, 64, 256].map((n) => (
+          {[0.25, 0.5, 1, 2, 4, 8, 16, 64, 256].map((n) => (
             <option key={n} value={n}>
               {n}×
             </option>

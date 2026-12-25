@@ -43,6 +43,60 @@
   border-color: #6b9cbb;
   background: #e1f1fc;
 }
+.scene-request-id {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  font:
+    600 11px 'Segoe UI',
+    sans-serif;
+  color: #112f47;
+  border: 1px solid #90b8d2;
+  background: #fffffff5;
+  border-radius: 4px;
+  padding: 1px 4px;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 1;
+}
+.scene-legend {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 98%;
+  pointer-events: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 5px;
+  border: 1px solid #c6d6e0;
+  background: #fffffff0;
+}
+.scene-legend span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.scene-legend span::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #ff9a18;
+}
+.scene-legend span:nth-child(2)::before {
+  background: #0c87f5;
+}
+.scene-legend span:nth-child(3)::before {
+  background: #00b884;
+}
+.scene-legend span:nth-child(4)::before {
+  background: #f44342;
+}
 .scene-toolbar,
 .scene-playback,
 .scene-camera {
@@ -151,11 +205,12 @@
 }
 .scene-camera {
   position: absolute;
+  z-index: 1;
   top: 10px;
   right: 10px;
   gap: 4px;
 }
-.scene-camera button:not(:last-child) {
+.scene-camera button[aria-label] {
   width: 32px;
   font-size: 16px;
   padding: 3px;
@@ -373,6 +428,22 @@
   grid-template-columns: minmax(0, 1fr);
   font-weight: 600;
 }
+.scene-config .scene-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.scene-config input[type='range'] {
+  padding: 0;
+  width: 100%;
+  margin: 3px 0;
+}
+.scene-config input[type='checkbox'] {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+}
 .scene-config :is(input, select) {
   border: 1px solid #afc4d6;
   background: #fff;
@@ -486,6 +557,22 @@
   .scene-inspector {
     width: 100%;
     overflow: auto;
+  }
+  .scene-legend {
+    font-size: 10px;
+    gap: 3px 8px;
+    bottom: 2px;
+    padding: 3px 5px;
+  }
+  .scene-tabs button {
+    padding: 4px;
+  }
+  .scene-camera {
+    top: 4px;
+    right: 4px;
+  }
+  .scene-request-id {
+    font-size: 10px;
   }
   .scene-inspector-body {
     min-height: 105px;

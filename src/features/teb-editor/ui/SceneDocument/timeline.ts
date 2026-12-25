@@ -7,6 +7,7 @@ export interface Timeline {
   blocks: Map<string, string>;
   through: number;
   available: boolean;
+  journal: readonly SceneEvent[];
 }
 
 export function timeline(report: SimulationReport | null, trace: SceneTrace | null, stationCount = 0): Timeline {
@@ -15,10 +16,11 @@ export function timeline(report: SimulationReport | null, trace: SceneTrace | nu
   const blocks = new Map<string, string>();
   const through = trace?.Truncated ? (trace.Events.at(-1)?.Time ?? 0) : Infinity;
   const available = !!trace?.Events.length;
+  const journal = trace?.Events ?? [];
   for (const s of report?.Charts.TimeSeries ?? []) data.set(seriesKey(s), s);
   if (report)
     for (let i = 1; i <= stationCount; i++)
-      for (const prefix of ['WAIT', 'BUSY', 'DONE', 'LOSS']) {
+      for (const prefix of ['WAIT', 'BUSY', 'MOVE', 'DONE', 'LOSS']) {
         const name = prefix + i;
         if (!data.has('queue:' + name)) data.set('queue:' + name, { Name: name, Kind: 'queue', Points: [[0, 0]] });
       }
@@ -28,8 +30,8 @@ export function timeline(report: SimulationReport | null, trace: SceneTrace | nu
     // На старом сервере известно только состояние на момент отчёта.
     data.set(key, { Name: row[1], Kind: 'block', Points: available ? [[0, 0]] : [[report!.EndTime, Number(row[4])]] });
   }
-  if (!report || !available) return { data, events, blocks, through, available };
-  for (const e of trace.Events) {
+  if (!report || !available) return { data, events, blocks, through, available, journal };
+  for (const e of journal) {
     const key = e.Kind + ':' + (e.Kind === 'block' ? e.Block : e.Name);
     const list = events.get(key);
     if (list) list.push(e);
@@ -47,7 +49,7 @@ export function timeline(report: SimulationReport | null, trace: SceneTrace | nu
     const first = list[0];
     data.set(key, { Name: first.Kind === 'block' ? String(first.Block) : first.Name, Kind: first.Kind, Points: points });
   }
-  return { data, events, blocks, through, available };
+  return { data, events, blocks, through, available, journal };
 }
 
 export function reading(view: Timeline, key: string, time: number) {

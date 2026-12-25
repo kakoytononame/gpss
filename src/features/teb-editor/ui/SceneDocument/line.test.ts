@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { initialItems, newItem } from './catalog';
-import { configure, defaultFlow, lineBinding, lineText, loadLine, removeItem, steps, storableItems, validateLine } from './line';
+import { BlockSettings } from './BlockSettings';
+import { configure, defaultFlow, lineBinding, lineText, loadLine, removeItem, steps, storableItems, validStation, validateLine } from './line';
 import { eventWindow, occupants, reading, timeline } from './timeline';
 import type { SceneEvent, SimulationReport } from '../../../../shared/types/simulation';
 
@@ -59,6 +62,164 @@ describe('Маршрут 3D-сцены', () => {
     route[0].station.channels = 1;
     route[0].station.limit = -1;
     expect(() => lineText(route, defaultFlow)).toThrow();
+  });
+  it('генерирует ровно прежнюю модель без разброса и передачи, а с ними вставляет ADVANCE с разбросом и MOVE перед DONE', () => {
+    const base = initialItems('Своя сцена');
+    const a = newItem(base, 'machine');
+    const b = newItem([a], 'robot');
+    const legacy = configure(configure([a, b], a.id, { station: { order: 1, channels: 2, duration: 6, limit: 0 } }), b.id, {
+      station: { order: 2, channels: 1, duration: 3, limit: 0 },
+    });
+    const expectedLegacy = [
+      'UNIT1 STORAGE 2',
+      'UNIT2 STORAGE 1',
+      'GENERATE 4',
+      'QUEUE WAIT1',
+      'ENTER UNIT1',
+      'DEPART WAIT1',
+      'QUEUE BUSY1',
+      'ADVANCE 6',
+      'DEPART BUSY1',
+      'LEAVE UNIT1',
+      'QUEUE DONE1',
+      'QUEUE WAIT2',
+      'ENTER UNIT2',
+      'DEPART WAIT2',
+      'QUEUE BUSY2',
+      'ADVANCE 3',
+      'DEPART BUSY2',
+      'LEAVE UNIT2',
+      'QUEUE DONE2',
+      'TERMINATE',
+      'GENERATE 120',
+      'TERMINATE 1',
+      'START 1',
+    ].join('\n');
+    expect(lineText(steps(legacy), defaultFlow)).toBe(expectedLegacy);
+
+    const explicitZero = configure(
+      configure(legacy, a.id, {
+        station: { order: 1, channels: 2, duration: 6, limit: 0, spread: 0, transfer: 0, transferSpread: 0 },
+      }),
+      b.id,
+      { station: { order: 2, channels: 1, duration: 3, limit: 0, spread: 0, transfer: 0, transferSpread: 0 } },
+    );
+    expect(lineText(steps(explicitZero), defaultFlow)).toBe(expectedLegacy);
+
+    const extended = configure(
+      configure(legacy, a.id, {
+        station: { order: 1, channels: 2, duration: 6, limit: 0, spread: 1.5, transfer: 2, transferSpread: 0 },
+      }),
+      b.id,
+      { station: { order: 2, channels: 1, duration: 3, limit: 0, spread: 0.5, transfer: 1.25, transferSpread: 0.25 } },
+    );
+    const lines = lineText(steps(extended), defaultFlow).split('\n');
+    expect(lines).toEqual([
+      'UNIT1 STORAGE 2',
+      'UNIT2 STORAGE 1',
+      'GENERATE 4',
+      'QUEUE WAIT1',
+      'ENTER UNIT1',
+      'DEPART WAIT1',
+      'QUEUE BUSY1',
+      'ADVANCE 6,1.5',
+      'DEPART BUSY1',
+      'LEAVE UNIT1',
+      'QUEUE MOVE1',
+      'ADVANCE 2',
+      'DEPART MOVE1',
+      'QUEUE DONE1',
+      'QUEUE WAIT2',
+      'ENTER UNIT2',
+      'DEPART WAIT2',
+      'QUEUE BUSY2',
+      'ADVANCE 3,0.5',
+      'DEPART BUSY2',
+      'LEAVE UNIT2',
+      'QUEUE MOVE2',
+      'ADVANCE 1.25,0.25',
+      'DEPART MOVE2',
+      'QUEUE DONE2',
+      'TERMINATE',
+      'GENERATE 120',
+      'TERMINATE 1',
+      'START 1',
+    ]);
+  });
+  it('валидирует разброс, передачу, минимум 0.01 и сохраняет последнюю валидную конфигурацию в storableItems', () => {
+    const base = { order: 1, channels: 2, duration: 5, limit: 3 };
+    expect(validStation({ ...base, spread: 0.01, transfer: 0.01, transferSpread: 0 })).toBe(true);
+    expect(validStation({ ...base, duration: 100000, spread: 99999.99, transfer: 100000, transferSpread: 99999.99 })).toBe(true);
+    expect(validStation({ ...base, spread: 5 })).toBe(false);
+    expect(validStation({ ...base, spread: 6 })).toBe(false);
+    expect(validStation({ ...base, spread: -0.5 })).toBe(false);
+    expect(validStation({ ...base, spread: 0.005 })).toBe(false);
+    expect(validStation({ ...base, spread: 1e-7 })).toBe(false);
+    expect(validStation({ ...base, transfer: -1 })).toBe(false);
+    expect(validStation({ ...base, transfer: 0.009 })).toBe(false);
+    expect(validStation({ ...base, transfer: 100001 })).toBe(false);
+    expect(validStation({ ...base, transfer: 0, transferSpread: 0.5 })).toBe(false);
+    expect(validStation({ ...base, transfer: undefined, transferSpread: 0.1 })).toBe(false);
+    expect(validStation({ ...base, transfer: 2, transferSpread: 2 })).toBe(false);
+    expect(validStation({ ...base, transfer: 2, transferSpread: 2.5 })).toBe(false);
+    expect(validStation({ ...base, transfer: 2, transferSpread: 0.001 })).toBe(false);
+
+    const item = newItem(initialItems('Своя сцена'), 'machine');
+    const prev = configure([item], item.id, {
+      station: { order: 1, channels: 2, duration: 8, limit: 4, spread: 1.5, transfer: 2.5, transferSpread: 0.5 },
+    });
+    const invalidSpread = configure(prev, item.id, {
+      station: { order: 1, channels: 2, duration: 8, limit: 4, spread: 8, transfer: 2.5, transferSpread: 0.5 },
+    });
+    expect(validateLine(steps(invalidSpread), defaultFlow)).toContain('Разброс обработки');
+    expect(() => lineText(steps(invalidSpread), defaultFlow)).toThrow();
+    expect(storableItems(invalidSpread, prev)[0].station).toEqual({
+      order: 1,
+      channels: 2,
+      duration: 8,
+      limit: 4,
+      spread: 1.5,
+      transfer: 2.5,
+      transferSpread: 0.5,
+    });
+
+    const invalidTransferSpread = configure(prev, item.id, {
+      station: { order: 1, channels: 2, duration: 8, limit: 4, spread: 1.5, transfer: 0, transferSpread: 0.5 },
+    });
+    expect(validateLine(steps(invalidTransferSpread), defaultFlow)).toContain('нулевом времени передачи');
+    expect(lineText(steps(prev), defaultFlow)).not.toMatch(/\d+e[+-]\d+/i);
+  });
+  it('отображает и обновляет расширенные поля расчёта в BlockSettings с одной подсказкой', () => {
+    const item = configure([newItem(initialItems('Своя сцена'), 'machine')], 0, {
+      station: { order: 1, channels: 1, duration: 5, limit: 0 },
+    })[0];
+    const route = steps([item]);
+    const change = vi.fn();
+    const view = timeline(null, null, 1);
+
+    const { container, rerender } = render(createElement(BlockSettings, { item, route, source: 'line', view, change }));
+    expect(container.querySelectorAll('.scene-config p')).toHaveLength(1);
+    const spreadInput = screen.getByLabelText('Разброс обработки (±)');
+    const transferInput = screen.getByLabelText('Время передачи');
+    const transferSpreadInput = screen.getByLabelText('Разброс передачи (±)');
+    expect((spreadInput as HTMLInputElement).value).toBe('0');
+    expect((transferInput as HTMLInputElement).value).toBe('0');
+    expect((transferSpreadInput as HTMLInputElement).disabled).toBe(true);
+
+    fireEvent.change(spreadInput, { target: { value: '1.5' } });
+    expect(change).toHaveBeenLastCalledWith({ station: expect.objectContaining({ spread: 1.5 }) });
+
+    fireEvent.change(transferInput, { target: { value: '2' } });
+    expect(change).toHaveBeenLastCalledWith({ station: expect.objectContaining({ transfer: 2, transferSpread: 0 }) });
+
+    const withTransfer = configure([item], item.id, {
+      station: { order: 1, channels: 1, duration: 5, limit: 0, transfer: 2, transferSpread: 0.5 },
+    })[0];
+    rerender(createElement(BlockSettings, { item: withTransfer, route: steps([withTransfer]), source: 'line', view, change }));
+    expect((screen.getByLabelText('Разброс передачи (±)') as HTMLInputElement).disabled).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('Время передачи'), { target: { value: '0' } });
+    expect(change).toHaveBeenLastCalledWith({ station: expect.objectContaining({ transfer: 0, transferSpread: 0 }) });
   });
 });
 

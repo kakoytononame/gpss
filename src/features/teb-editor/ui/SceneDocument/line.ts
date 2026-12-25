@@ -78,34 +78,71 @@ export function flowProblem(flow: Flow) {
   return '';
 }
 
+function validOptionalTime(value: number | undefined, max: number) {
+  const n = value ?? 0;
+  return Number.isFinite(n) && (n === 0 || (n >= 0.01 && n <= max));
+}
+
+function validSpread(value: number | undefined, base: number) {
+  const n = value ?? 0;
+  return Number.isFinite(n) && (n === 0 || (n >= 0.01 && n < base));
+}
+
+function stationProblem(s: Station) {
+  if (
+    !Number.isFinite(s.duration) ||
+    s.duration < 0.01 ||
+    s.duration > 100000 ||
+    !Number.isInteger(s.channels) ||
+    s.channels < 1 ||
+    s.channels > 1000 ||
+    !Number.isInteger(s.limit) ||
+    s.limit < 0 ||
+    s.limit > 10000
+  )
+    return 'Этап ' + s.order + '. Время от 0,01 до 100 000, каналов от 1 до 1000, мест ожидания от 0 до 10 000.';
+  if (!validSpread(s.spread, s.duration)) return 'Этап ' + s.order + '. Разброс обработки должен быть 0 или от 0,01 и строго меньше времени обработки.';
+  if (!validOptionalTime(s.transfer, 100000)) return 'Этап ' + s.order + '. Время передачи должно быть 0 или от 0,01 до 100 000.';
+  if (!validSpread(s.transferSpread, s.transfer ?? 0))
+    return (s.transfer ?? 0) === 0
+      ? 'Этап ' + s.order + '. Разброс передачи должен быть 0 при нулевом времени передачи.'
+      : 'Этап ' + s.order + '. Разброс передачи должен быть 0 или от 0,01 и строго меньше времени передачи.';
+  return '';
+}
+
 export function validStation(s: Station) {
-  return (
-    Number.isFinite(s.duration) &&
-    s.duration >= 0.01 &&
-    s.duration <= 100000 &&
-    Number.isInteger(s.channels) &&
-    s.channels >= 1 &&
-    s.channels <= 1000 &&
-    Number.isInteger(s.limit) &&
-    s.limit >= 0 &&
-    s.limit <= 10000
-  );
+  return !stationProblem(s);
 }
 
 export function storableItems(items: SceneItem[], previous: SceneItem[]) {
   return items.map((item) => {
-    if (!item.station || validStation(item.station)) return item;
-    const prior = previous.find((i) => i.id === item.id)?.station;
-    return { ...item, station: { duration: prior?.duration ?? 5, channels: prior?.channels ?? 1, limit: prior?.limit ?? 0, order: item.station.order } };
+    const current: Station | null | undefined = item.station;
+    if (!current || validStation(current)) return item;
+    const prior: Station | null | undefined = previous.find((i) => i.id === item.id)?.station;
+    const restored: Station =
+      prior && validStation(prior)
+        ? {
+            order: current.order,
+            duration: prior.duration,
+            channels: prior.channels,
+            limit: prior.limit,
+            ...(prior.spread ? { spread: prior.spread } : {}),
+            ...(prior.transfer ? { transfer: prior.transfer } : {}),
+            ...(prior.transferSpread ? { transferSpread: prior.transferSpread } : {}),
+          }
+        : { order: current.order, duration: 5, channels: 1, limit: 0 };
+    return { ...item, station: restored };
   });
 }
 
 export function validateLine(route: StationItem[], flow: Flow) {
   if (!route.length) return 'Выберите объект и назначьте ему роль «Обработка».';
-  if (flowProblem(flow)) return flowProblem(flow);
+  const flowError = flowProblem(flow);
+  if (flowError) return flowError;
   for (const [index, { station: s }] of route.entries()) {
     if (s.order !== index + 1) return 'Проверьте порядок этапов в маршруте.';
-    if (!validStation(s)) return 'Этап ' + s.order + '. Время от 0,01 до 100 000, каналов от 1 до 1000, мест ожидания от 0 до 10 000.';
+    const error = stationProblem(s);
+    if (error) return error;
   }
   return '';
 }
@@ -118,7 +155,7 @@ export function lineText(route: StationItem[], flow: Flow) {
     main = ['GENERATE ' + flow.interval],
     overflow: string[] = [];
   for (const {
-    station: { order: n, channels, duration, limit },
+    station: { order: n, channels, duration, limit, spread = 0, transfer = 0, transferSpread = 0 },
   } of route) {
     defs.push('UNIT' + n + ' STORAGE ' + channels);
     if (limit > 0) {
@@ -130,11 +167,14 @@ export function lineText(route: StationItem[], flow: Flow) {
       'ENTER UNIT' + n,
       'DEPART WAIT' + n,
       'QUEUE BUSY' + n,
-      'ADVANCE ' + duration,
+      spread > 0 ? 'ADVANCE ' + duration + ',' + spread : 'ADVANCE ' + duration,
       'DEPART BUSY' + n,
       'LEAVE UNIT' + n,
-      'QUEUE DONE' + n,
     );
+    if (transfer > 0) {
+      main.push('QUEUE MOVE' + n, transferSpread > 0 ? 'ADVANCE ' + transfer + ',' + transferSpread : 'ADVANCE ' + transfer, 'DEPART MOVE' + n);
+    }
+    main.push('QUEUE DONE' + n);
   }
   return [...defs, ...main, 'TERMINATE', ...overflow, 'GENERATE ' + flow.horizon, 'TERMINATE 1', 'START 1'].join('\n');
 }
