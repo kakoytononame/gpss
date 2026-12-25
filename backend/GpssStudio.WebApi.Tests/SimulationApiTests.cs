@@ -107,4 +107,81 @@ public sealed class SimulationApiTests : ApiTestBase
         var invalid = await Client.PostAsJsonAsync($"{SimulationPath}/sessions", new { text = Model, MonitorInterval = -1 });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
+
+    [Fact]
+    public async Task SceneEndpoint_SupportsPagination_LegacyLimit_Validation_AndRevisionOnResetClear()
+    {
+        // 4 events per transaction (GENERATE +1/-1, TERMINATE +1/-1); 15,000 * 4 = 60,000 events (> 50,000 legacy cap, < 200,000 memory cap).
+        const string compactModel = "  GENERATE 1\n  TERMINATE 1\n  START 15000\n";
+        var created = await ReadJsonAsync(await Client.PostAsJsonAsync($"{SimulationPath}/sessions", new
+        {
+            text = compactModel,
+            modelName = "Сцена",
+            CaptureScene = true,
+        }));
+        var sessionId = created.GetProperty("SessionId").GetString();
+        Assert.NotNull(sessionId);
+
+        // 1. Legacy unpaginated call: capped at 50,000 events, Truncated=true, no pagination keys.
+        var legacy = await ReadJsonAsync(await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene"));
+        Assert.Equal(50_000, legacy.GetProperty("Events").GetArrayLength());
+        Assert.True(legacy.GetProperty("Truncated").GetBoolean());
+        Assert.False(legacy.TryGetProperty("Offset", out _));
+        Assert.False(legacy.TryGetProperty("HasMore", out _));
+        Assert.False(legacy.TryGetProperty("Revision", out _));
+
+        // 2. Paginated calls retrieve all 60,000 events in 5,000-event pages with Truncated=false.
+        var totalLoaded = 0;
+        var offset = 0;
+        long? firstRevision = null;
+        while (true)
+        {
+            var page = await ReadJsonAsync(await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset={offset}&limit=5000"));
+            var events = page.GetProperty("Events");
+            Assert.Equal(offset, page.GetProperty("Offset").GetInt32());
+            Assert.Equal(5_000, page.GetProperty("Limit").GetInt32());
+            Assert.Equal(60_000, page.GetProperty("Total").GetInt32());
+            Assert.False(page.GetProperty("Truncated").GetBoolean());
+
+            var revision = page.GetProperty("Revision").GetInt64();
+            firstRevision ??= revision;
+            Assert.Equal(firstRevision.Value, revision);
+
+            totalLoaded += events.GetArrayLength();
+            if (!page.GetProperty("HasMore").GetBoolean())
+            {
+                break;
+            }
+
+            offset += events.GetArrayLength();
+        }
+
+        Assert.Equal(60_000, totalLoaded);
+
+        // 3. Out-of-range offset returns empty page with HasMore=false.
+        var tail = await ReadJsonAsync(await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset=99999&limit=5000"));
+        Assert.Equal(0, tail.GetProperty("Events").GetArrayLength());
+        Assert.False(tail.GetProperty("HasMore").GetBoolean());
+        Assert.Equal(60_000, tail.GetProperty("Total").GetInt32());
+
+        // 4. RESET and CLEAR increment Revision.
+        Assert.Equal(HttpStatusCode.OK, (await Client.PostAsJsonAsync($"{SimulationPath}/sessions/{sessionId}/commands", new { command = "RESET" })).StatusCode);
+        var afterReset = await ReadJsonAsync(await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset=0&limit=100"));
+        var resetRevision = afterReset.GetProperty("Revision").GetInt64();
+        Assert.True(resetRevision > firstRevision!.Value);
+        Assert.Equal(60_000, afterReset.GetProperty("Total").GetInt32());
+
+        Assert.Equal(HttpStatusCode.OK, (await Client.PostAsJsonAsync($"{SimulationPath}/sessions/{sessionId}/commands", new { command = "CLEAR" })).StatusCode);
+        var afterClear = await ReadJsonAsync(await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset=0&limit=100"));
+        Assert.True(afterClear.GetProperty("Revision").GetInt64() > resetRevision);
+        Assert.Equal(0, afterClear.GetProperty("Events").GetArrayLength());
+        Assert.Equal(0, afterClear.GetProperty("Total").GetInt32());
+        Assert.False(afterClear.GetProperty("HasMore").GetBoolean());
+
+        // 5. Validation errors and 404.
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset=-1&limit=100")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset=0&limit=0")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client.GetAsync($"{SimulationPath}/sessions/{sessionId}/scene?offset=0&limit=-10")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client.GetAsync($"{SimulationPath}/sessions/missing-session/scene?offset=0&limit=100")).StatusCode);
+    }
 }

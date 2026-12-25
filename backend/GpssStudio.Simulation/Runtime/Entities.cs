@@ -71,6 +71,7 @@ public sealed class Storage(string name, int number, int capacity) : Entity(name
     public bool Available { get; set; } = true;
     public TimeIntegral UsedIntegral { get; } = new();
     public LinkedList<(Transaction Transaction, int Units)> DelayChain { get; } = new();
+    internal int Reserved { get; set; }
 
     public int Remaining => Capacity - Used;
 }

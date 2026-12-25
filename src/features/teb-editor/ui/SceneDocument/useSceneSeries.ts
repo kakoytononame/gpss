@@ -20,6 +20,14 @@ export function replicationSeed(seed: number | undefined, index: number) {
   return (((seed ?? 1000040) - 1 + 104729 * index) % 2147483646) + 1;
 }
 
+export async function calculateSample(apiUrl: string, route: StationItem[], flow: Flow, i: number): Promise<ExperimentResult> {
+  const settings = { ...flow, seed: replicationSeed(flow.seed, i) };
+  const { report, trace } = await runScene(apiUrl, lineText(route, settings));
+  const metrics = sceneMetrics(route, timeline(report, trace, route.length), report.EndTime, flow.warmUp);
+  if (!metrics) throw new Error('Нет полного журнала. Уменьшите время прогона или число заявок.');
+  return { metrics, flow: settings, route };
+}
+
 export function useSceneSeries(route: StationItem[], flow: Flow) {
   const apiUrl = useTebEditorStore((s) => s.apiBaseUrl);
   const [series, setSeries] = useState<Series | null>(null);
@@ -42,12 +50,9 @@ export function useSceneSeries(route: StationItem[], flow: Flow) {
     setSeries({ ...state });
     try {
       for (let i = 0; i < count; i++) {
-        const settings = { ...flow, seed: replicationSeed(flow.seed, i) };
-        const { report, trace } = await runScene(apiUrl, lineText(route, settings));
+        const sample = await calculateSample(apiUrl, route, flow, i);
         if (ticket !== sequence.current) return;
-        const metrics = sceneMetrics(route, timeline(report, trace, route.length), report.EndTime);
-        if (!metrics) throw new Error('Нет полного журнала. Уменьшите время прогона или число заявок.');
-        state.results = [...state.results, { route, metrics, flow: settings }];
+        state.results = [...state.results, sample];
         setSeries({ ...state, running: i + 1 < count });
       }
     } catch (e) {

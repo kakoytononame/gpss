@@ -198,11 +198,15 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
   );
   const add = useCallback(
     (kind: SceneItem['kind']) => {
-      const added = newItem(items, kind);
+      const added = newItem(
+        items,
+        kind,
+        flow.streams?.map((s) => s.entry),
+      );
       setItems([...items, added]);
       pick(added.id);
     },
-    [items, pick, setItems],
+    [items, pick, setItems, flow.streams],
   );
   const missingBinding = !!report && source !== 'line' && items.length > 0 && !items.some((i) => view.data.has(bindingFor(i, source === 'demo') ?? ''));
   return (
@@ -288,6 +292,13 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
       </div>
       {experiment && (
         <SceneExperiment
+          storageKey={storageKey}
+          apply={(id, station) => {
+            run.invalidate();
+            update(id, { station });
+            setExperiment(false);
+            pick(id);
+          }}
           series={series}
           draft={history.current}
           route={route}
@@ -362,6 +373,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
         </div>
         {connecting && showLinks && (
           <RoutePanel
+            customSources={!!flow.streams?.length}
             items={items}
             route={route}
             from={from}

@@ -129,7 +129,8 @@ public sealed class EnterBlock : UnitsBlock
             throw new SimulationException($"ENTER (блок {Number}): запрошено {units} единиц, ёмкость памяти {storage.Name} — {storage.Capacity}.");
         }
 
-        return storage.Available && storage.Remaining >= units;
+        var own = transaction.ReservedStorage == storage ? transaction.ReservedUnits : 0;
+        return storage.Available && storage.Remaining - storage.Reserved + own >= units;
     }
 
     public override void OnRefused(SimulationEngine engine, Transaction transaction) =>
@@ -138,6 +139,7 @@ public sealed class EnterBlock : UnitsBlock
     public override BlockOutcome Execute(SimulationEngine engine, Transaction transaction)
     {
         engine.EnterStorage(engine.Storage(EntityName(engine, transaction)), UnitsOf(engine, transaction));
+        engine.ReleaseReservation(transaction);
         return BlockOutcome.Continue;
     }
 }

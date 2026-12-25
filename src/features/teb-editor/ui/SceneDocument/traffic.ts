@@ -1,3 +1,4 @@
+import { pathPosition } from './operatingRules';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SceneItem } from './catalog';
@@ -152,18 +153,32 @@ export function createTraffic(scene: THREE.Scene, host: HTMLDivElement, camera: 
   function at(stop: Stop, slot = 0, progress = 0.5) {
     return position(stop, sizes.get(stop.item.id)!, slot, progress);
   }
+  function leg(from: Stop, to: Stop, a: THREE.Vector3, b: THREE.Vector3, t: number) {
+    const p = from.item.station?.policy;
+    if (!p?.speed || from.phase !== 'work') return travel(a, b, t);
+    const pos = pathPosition([from.item, ...(p.points ?? []), to.item], t);
+    const start = Math.max(0, 1 - 6 * t),
+      finish = Math.max(0, 6 * t - 5);
+    return new THREE.Vector3(
+      pos.x + (a.x - from.item.x) * start + (b.x - to.item.x) * finish,
+      a.y + (b.y - a.y) * t + Math.sin(Math.PI * t) * 0.35,
+      pos.z + (a.z - from.item.z) * start + (b.z - to.item.z) * finish,
+    );
+  }
   function paths(links: MotionPlan['links']) {
     const vertices: THREE.Vector3[] = [];
     const tips: THREE.BufferGeometry[] = [];
     for (const [from, to] of links) {
       const a = at(from, 0, 1),
         b = at(to, 0, 0);
-      if (a.distanceTo(b) < 0.45) continue;
+      if (a.distanceTo(b) < 0.45 && !from.item.station?.policy?.points?.length) continue;
       a.y += 0.035;
       b.y += 0.035;
-      for (let i = 0; i < 16; i++) vertices.push(travel(a, b, i / 16), travel(a, b, (i + 1) / 16));
-      const p = travel(a, b, 0.65);
-      const dir = travel(a, b, 0.67).sub(p).normalize();
+      const count = 16 + 8 * (from.item.station?.policy?.points?.length ?? 0);
+      const point = (t: number) => leg(from, to, a, b, t);
+      for (let i = 0; i < count; i++) vertices.push(point(i / count), point((i + 1) / count));
+      const p = point(0.65),
+        dir = point(0.67).sub(p).normalize();
       const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
       tips.push(new THREE.ConeGeometry(0.102, 0.26, 6).applyQuaternion(q).translate(p.x, p.y, p.z));
     }
@@ -180,7 +195,9 @@ export function createTraffic(scene: THREE.Scene, host: HTMLDivElement, camera: 
     if (stop.phase === 'move') {
       const a = at(from ?? stop, 0, 1);
       if (!to && (stop.item.links?.length ?? 0) > 1) return a;
-      return travel(a, to ? at(to, m.targetSlot ?? 0, 0) : a.clone().add(new THREE.Vector3(1.65, 0, 0)), fraction);
+      return to
+        ? leg({ item: stop.item, phase: 'work' }, to, a, at(to, m.targetSlot ?? 0, 0), fraction)
+        : travel(a, a.clone().add(new THREE.Vector3(1.65, 0, 0)), fraction);
     }
     const p = at(stop, slot, progress);
     if (stop.phase === 'loss') {

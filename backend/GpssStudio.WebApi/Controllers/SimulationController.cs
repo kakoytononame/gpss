@@ -77,14 +77,29 @@ public sealed class SimulationController : ControllerBase
         }
     }
 
-    /// <summary>Captured block and queue events for 3D scene playback.</summary>
+    /// <summary>Captured block and queue events for 3D scene playback (supports optional offset/limit pagination).</summary>
     [HttpGet("sessions/{sessionId}/scene")]
-    public ActionResult<SceneLogSnapshot> GetScene([FromRoute] string sessionId)
+    public ActionResult<SceneLogSnapshot> GetScene(
+        [FromRoute] string sessionId,
+        [FromQuery] int? offset = null,
+        [FromQuery] int? limit = null)
     {
+        if (offset < 0)
+        {
+            throw new BadRequestException("Смещение журнала сцены (offset) не может быть отрицательным.");
+        }
+
+        if (limit <= 0)
+        {
+            throw new BadRequestException("Размер страницы журнала сцены (limit) должен быть положительным числом.");
+        }
+
         var session = RequireSession(sessionId);
         lock (session.SyncRoot)
         {
-            return Ok(session.SceneSnapshot());
+            return Ok(offset is null && limit is null
+                ? session.SceneLegacySnapshot()
+                : session.ScenePage(offset ?? 0, limit ?? SceneRecorder.DefaultPageLimit));
         }
     }
 

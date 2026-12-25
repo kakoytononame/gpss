@@ -927,3 +927,71 @@
     gap: 5px;
   }
 }
+.scene-stream,
+.scene-rules {
+  border: 1px solid #c6d6e4;
+  border-radius: 4px;
+  padding: 10px;
+  min-width: 0;
+  margin: 0;
+}
+.scene-stream {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+.scene-stream legend,
+.scene-rules summary {
+  color: #135986;
+  font-weight: 600;
+}
+.scene-rules summary {
+  cursor: pointer;
+}
+.scene-rules[open] > * + * {
+  margin-top: 9px;
+}
+.scene-rules small {
+  display: block;
+  line-height: 1.45;
+  color: #496175;
+}
+.scene-point {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: end;
+}
+.scene-experiment .scene-config.scene-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.scene-experiment .scene-result-actions {
+  margin-bottom: 8px;
+}
+.scene-experiment table[aria-label='Журнал событий'] td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.scene-experiment table[aria-label='Журнал событий'] td:first-child {
+  min-width: 72px;
+}
+.scene-experiment table[aria-label='Журнал событий'] td:last-child {
+  white-space: nowrap;
+}
+.scene-experiment-body > button + .scene-result-table,
+.scene-experiment-body > .scene-result-table + button {
+  margin-top: 10px;
+}
+.scene-experiment .scene-tabs button {
+  min-width: max-content;
+}
+@media (max-width: 620px) {
+  .scene-experiment .scene-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .scene-experiment .scene-tabs button {
+    min-width: 0;
+  }
+}

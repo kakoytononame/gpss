@@ -105,7 +105,11 @@ export function SceneInspector({ items, run, route, item, change, close, remove,
                     </div>
                     {snapshot('queue:WAIT' + stage, 'Ожидают')}
                     {snapshot('queue:BUSY' + stage, 'В работе · каналов ' + item.station?.channels)}
-                    {!!item.station?.transfer && snapshot('queue:MOVE' + stage, 'В пути')}
+                    {!!item.station?.policy?.vehicles && snapshot('queue:DOCK' + stage, 'Ждут транспорт')}
+                    {!!(item.station?.transfer || item.station?.policy?.speed) && snapshot('queue:MOVE' + stage, 'В пути')}
+                    {!!item.station?.policy?.pool && snapshot('queue:PARK', 'Занято в общем парке')}
+                    {!!item.station?.policy?.shift && snapshot('queue:REST' + stage, 'Перерыв')}
+                    {!!item.station?.policy?.failure && snapshot('queue:DOWN' + stage, 'Ремонт')}
                     {view.events.has('queue:LOSS' + stage) && snapshot('queue:LOSS' + stage, 'Отказы', true)}
                   </>
                 ) : (
@@ -116,13 +120,18 @@ export function SceneInspector({ items, run, route, item, change, close, remove,
           </>
         ) : line ? (
           <>
-            <FlowSettings flow={flow} onFlow={onFlow} />
+            <FlowSettings route={route} flow={flow} onFlow={onFlow} />
             {!route.length ? (
               <p>Выберите на сцене первый блок обработки.</p>
             ) : (
               <>
                 <p>
-                  {manualRoute(route) ? 'Ручные связи · начало ' + itemTitle(startOf(route)!) : 'Порядок прохождения заявок'} · t = {formatValue(clock)}
+                  {flow.streams?.length
+                    ? 'Потоков · ' + flow.streams.length
+                    : manualRoute(route)
+                      ? 'Ручные связи · начало ' + itemTitle(startOf(route)!)
+                      : 'Порядок прохождения заявок'}{' '}
+                  · t = {formatValue(clock)}
                 </p>
                 {route.map((i) => {
                   const n = i.station.order;
@@ -140,9 +149,10 @@ export function SceneInspector({ items, run, route, item, change, close, remove,
                       <span>
                         Время {i.station.duration} · Мест {i.station.noWait ? '0' : i.station.limit || '∞'}
                       </span>
-                      {!!i.station.transfer && (
+                      {!!(i.station.transfer || i.station.policy?.speed) && (
                         <span>
-                          В пути <b>{value('queue:MOVE' + n)}</b> · Передача {i.station.transfer}
+                          В пути <b>{value('queue:MOVE' + n)}</b> ·{' '}
+                          {i.station.policy?.speed ? 'Скорость ' + i.station.policy.speed : 'Передача ' + i.station.transfer}
                         </span>
                       )}
                       {i.links && (

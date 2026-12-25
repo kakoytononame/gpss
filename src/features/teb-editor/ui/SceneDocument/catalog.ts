@@ -269,7 +269,9 @@ export const kinds = Object.keys(catalog) as Kind[];
 export const demoLabels = { WAITING: 'В очереди', WORKING: 'В работе', TRANSIT: 'В пути', FINISHED: 'Готово' };
 type Stage = keyof typeof demoLabels;
 type Placement = [kind: Kind, x: number, z: number, stage?: Stage, turns?: number];
+import { policyProblem, type Policy } from './operatingRules';
 export interface Station {
+  policy?: Policy;
   exponential?: boolean;
   noWait?: boolean;
   order: number;
@@ -766,6 +768,7 @@ export function readItems(key: string, name: string): SceneItem[] {
         return {
           ...item,
           station: {
+            ...(s.policy && !policyProblem(s.policy) ? { policy: s.policy } : {}),
             ...(s.exponential === true ? { exponential: true } : {}),
             ...(s.noWait === true ? { noWait: true } : {}),
             order: Number.isSafeInteger(s.order) && s.order > 0 ? s.order : 1,
@@ -784,10 +787,10 @@ export function readItems(key: string, name: string): SceneItem[] {
   return initialItems(name);
 }
 
-export function newItem(items: SceneItem[], kind: Kind): SceneItem {
-  let id = Math.max(-1, ...items.map((i) => i.id)) + 1;
+export function newItem(items: SceneItem[], kind: Kind, reserved: number[] = []): SceneItem {
+  let id = Math.max(-1, ...items.map((i) => i.id), ...reserved) + 1;
   if (!Number.isSafeInteger(id)) {
-    const occupied = new Set(items.map((item) => item.id));
+    const occupied = new Set([...items.map((item) => item.id), ...reserved]);
     id = 0;
     while (occupied.has(id)) id++;
   }

@@ -1,3 +1,7 @@
+import { ParameterSearch } from './ParameterSearch';
+import type { Station } from './catalog';
+import { SceneJournal } from './SceneJournal';
+import { SceneVersions } from './SceneVersions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { downloadTextFile } from '../../../../shared/lib/utils';
 import { type Flow, type StationItem, lineText, validateLine, flowProblem, validStation, steps } from './line';
@@ -12,6 +16,8 @@ import { ReplicationPanel } from './ReplicationPanel';
 import type { useSceneSeries } from './useSceneSeries';
 
 interface Props {
+  apply: (id: number, station: Station) => void;
+  storageKey: string;
   series: ReturnType<typeof useSceneSeries>;
   draft: SceneDraft;
   route: StationItem[];
@@ -23,7 +29,7 @@ interface Props {
   close: () => void;
 }
 
-export function SceneExperiment({ series, draft, route, run, baseline, onBaseline, onFlow, load, close }: Props) {
+export function SceneExperiment({ apply, storageKey, series, draft, route, run, baseline, onBaseline, onFlow, load, close }: Props) {
   const { items, flow } = draft;
   const { report, view, end } = run;
   const ref = useRef<HTMLDialogElement>(null);
@@ -35,7 +41,7 @@ export function SceneExperiment({ series, draft, route, run, baseline, onBaselin
   const code = problem ? '' : lineText(route, flow);
   const invalidParams = !!flowProblem(flow) || route.some((i) => !validStation(i.station));
   const result = useMemo(() => {
-    const metrics = report ? sceneMetrics(route, view, end) : null;
+    const metrics = report ? sceneMetrics(route, view, end, flow.warmUp, true) : null;
     return metrics ? { route, metrics, flow } : null;
   }, [report, view, end, route, flow]);
   useEffect(() => {
@@ -74,7 +80,7 @@ export function SceneExperiment({ series, draft, route, run, baseline, onBaselin
         </button>
       </header>
       <nav className="scene-tabs">
-        {['Поток', 'Итоги', 'Серия', 'Файлы и GPSS'].map((t) => (
+        {['Поток', 'Итоги', 'Серия', 'Подбор', 'Журнал', 'Файлы и GPSS'].map((t) => (
           <button disabled={series.current?.running && t !== 'Серия'} key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>
             {t}
           </button>
@@ -84,7 +90,7 @@ export function SceneExperiment({ series, draft, route, run, baseline, onBaselin
         {tab === 'Серия' && <ReplicationPanel series={series} seed={flow.seed} problem={problem} />}
         {tab === 'Поток' && (
           <>
-            <FlowSettings flow={flow} onFlow={onFlow} />
+            <FlowSettings route={route} flow={flow} onFlow={onFlow} />
             <p>Этапов обработки · {route.length}. Все длительности задаются в одних единицах модельного времени.</p>
             {baseline && <p>Для сравнения сохранены итоги базового прогона.</p>}
             {problem ? (
@@ -104,6 +110,16 @@ export function SceneExperiment({ series, draft, route, run, baseline, onBaselin
             )}
           </>
         )}
+        {tab === 'Подбор' && <ParameterSearch route={route} flow={flow} apply={apply} />}
+        {tab === 'Журнал' && (
+          <SceneJournal
+            view={view}
+            seek={(time) => {
+              run.seek(time);
+              close();
+            }}
+          />
+        )}
         {tab === 'Итоги' && (
           <ExperimentResults
             result={result}
@@ -116,6 +132,7 @@ export function SceneExperiment({ series, draft, route, run, baseline, onBaselin
         )}
         {tab === 'Файлы и GPSS' && (
           <>
+            <SceneVersions draft={draft} storageKey={storageKey} load={load} />
             <h4>Сцена и параметры</h4>
             <div className="scene-result-actions">
               <button disabled={invalidParams} onClick={save}>

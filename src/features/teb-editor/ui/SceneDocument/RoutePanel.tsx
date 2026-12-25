@@ -4,6 +4,7 @@ import type { StationItem } from './line';
 import { manualItems, manualRoute, share, startAt, startOf, setLink, sequentialItems } from './routes';
 
 interface Props {
+  customSources: boolean;
   items: SceneItem[];
   route: StationItem[];
   from: number | null;
@@ -13,7 +14,7 @@ interface Props {
   close: () => void;
 }
 
-export function RoutePanel({ items, route, from, select, chooseFrom, apply, close }: Props) {
+export function RoutePanel({ customSources, items, route, from, select, chooseFrom, apply, close }: Props) {
   const [confirm, setConfirm] = useState(false);
   const preview = manualItems(items);
   const manual = manualRoute(route);
@@ -59,7 +60,8 @@ export function RoutePanel({ items, route, from, select, chooseFrom, apply, clos
               {options}
             </select>
           </label>
-          {first && (
+          {customSources && <small>Входы отдельных потоков задаются в разделе «Эксперимент» → «Поток».</small>}
+          {first && !customSources && (
             <label>
               Начало потока
               <select
@@ -107,7 +109,9 @@ export function RoutePanel({ items, route, from, select, chooseFrom, apply, clos
           </div>
         ))}
         {edges.length > 0 && <h4>Переходы · {edges.length}</h4>}
-        {preview.some((i) => i.links && i.links.length > 1) && <p>У развилки задайте веса от 1 до 1000. Например, веса 3 и 1 дают вероятности 75 % и 25 %.</p>}
+        {preview.some((i) => i.links && i.links.length > 1 && !i.station?.policy?.shortest) && (
+          <p>У развилки задайте веса от 1 до 1000. Например, веса 3 и 1 дают вероятности 75 % и 25 %.</p>
+        )}
         {edges.map(({ from: node, edge }) => {
           const text = itemTitle(node) + ' → ' + destination(edge.to);
           const links = node.links!;
@@ -121,7 +125,8 @@ export function RoutePanel({ items, route, from, select, chooseFrom, apply, clos
               >
                 ×
               </button>
-              {links.length > 1 && (
+              {node.station?.policy?.shortest && <small>Кратчайшая очередь</small>}
+              {links.length > 1 && !node.station?.policy?.shortest && (
                 <label>
                   Вес{' '}
                   <input

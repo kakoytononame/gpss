@@ -66,6 +66,7 @@ public sealed class SimulationSession
     private readonly List<SimulationRunAction> _actions = [];
     private double _elapsedSeconds;
     private int _lastStartCount = 1;
+    private long _sceneSessionRevision = 1;
 
     private SimulationSession(string id, string modelName, GpssModel model, bool captureScene = false)
     {
@@ -186,6 +187,30 @@ public sealed class SimulationSession
         return Engine.SceneSnapshot();
     }
 
+    public SceneLogSnapshot SceneLegacySnapshot()
+    {
+        LastAccess = DateTimeOffset.UtcNow;
+        return Engine.SceneSnapshot().ToLegacy();
+    }
+
+    public SceneLogSnapshot ScenePage(int offset, int limit)
+    {
+        if (offset < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset), "Смещение журнала сцены не может быть отрицательным.");
+        }
+
+        if (limit <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), "Размер страницы журнала сцены должен быть положительным числом.");
+        }
+
+        LastAccess = DateTimeOffset.UtcNow;
+        var snapshot = Engine.SceneSnapshot();
+        var revision = _sceneSessionRevision + snapshot.RecorderGeneration;
+        return snapshot.ToPage(offset, limit, revision);
+    }
+
     /// <summary>Values of SNA expressions in the current state (dynamic form indicators); null where evaluation fails.</summary>
     public IReadOnlyList<double?> Evaluate(IReadOnlyList<string> expressions)
     {
@@ -297,10 +322,12 @@ public sealed class SimulationSession
                 break;
             case ControlKind.Reset:
                 Engine.ResetStatistics();
+                _sceneSessionRevision++;
                 _journal.Add($"Статистика сброшена (RESET). Время {Clock()}.");
                 break;
             case ControlKind.Clear:
                 Engine.Clear();
+                _sceneSessionRevision++;
                 foreach (var initial in Model.ControlStatements.Where(item => item.Kind == ControlKind.Initial))
                 {
                     ExecuteStatement(initial);

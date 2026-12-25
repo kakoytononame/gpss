@@ -24,7 +24,7 @@ export function timeline(report: SimulationReport | null, trace: SceneTrace | nu
       if (!data.has('queue:' + name)) data.set('queue:' + name, { Name: name, Kind: 'queue', Points: [[0, 0]] });
     }
     for (let i = 1; i <= stationCount; i++)
-      for (const prefix of ['WAIT', 'BUSY', 'MOVE', 'DONE', 'LOSS']) {
+      for (const prefix of ['WAIT', 'BUSY', 'MOVE', 'DONE', 'LOSS', 'REST', 'DOWN', 'DOCK']) {
         const name = prefix + i;
         if (!data.has('queue:' + name)) data.set('queue:' + name, { Name: name, Kind: 'queue', Points: [[0, 0]] });
       }

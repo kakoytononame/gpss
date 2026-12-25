@@ -50,6 +50,28 @@ public sealed class ProjectApiTests : ApiTestBase
     };
 
     [Fact]
+    public async Task NamedSceneVersions_SurviveSavingAndReopeningModel()
+    {
+        var project = await ReadJsonAsync(await Client.PostAsJsonAsync(ProjectsPath, new { Name = "Версии макета" }));
+        var id = project.GetProperty("Id").GetString();
+        var versions = new[] { 1, 2 }.Select(seed => new
+        {
+            Id = $"v{seed}", Name = $"Сцена {seed}", SavedAt = "2026-12-25T18:00:00Z",
+            Data = JsonSerializer.Serialize(new { format = "gpss-studio-scene", version = 1, flow = new { interval = 3, horizon = 50, seed }, items = Array.Empty<object>() }),
+        }).ToArray();
+        var saved = await Client.PutAsJsonAsync($"{ProjectsPath}/{id}", new
+        {
+            Id = id, Name = "Версии макета", Models = new[] { new { Name = "Линия", SceneVersions = versions } },
+        });
+        saved.EnsureSuccessStatusCode();
+        var loaded = await ReadJsonAsync(await Client.GetAsync($"{ProjectsPath}/{id}"));
+        var restored = loaded.GetProperty("Models")[0].GetProperty("SceneVersions");
+        Assert.Equal(2, restored.GetArrayLength());
+        Assert.Equal(versions[1].Data, restored[1].GetProperty("Data").GetString());
+        Assert.Equal(versions[0].Name, restored[0].GetProperty("Name").GetString());
+    }
+
+    [Fact]
     public async Task CreateSaveListAndDelete_RoundTripTheProjectDocument()
     {
         var created = await Client.PostAsJsonAsync(ProjectsPath, new { Name = "Банк", Description = "Очередь в банке" });

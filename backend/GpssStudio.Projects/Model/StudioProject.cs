@@ -58,6 +58,8 @@ public sealed class ReportFragment
 
 public sealed class StudioModel
 {
+    private List<SceneVersion> _sceneVersions = [];
+
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public bool IsCurrent { get; set; }
@@ -73,6 +75,24 @@ public sealed class StudioModel
 
     /// <summary>Contents of the forms that were found in the project (<c>Forms/&lt;name&gt;/Form.fog</c>).</summary>
     public List<StudioForm> UserForms { get; set; } = [];
+
+    /// <summary>Named 3D scene snapshots stored with the model.</summary>
+    public List<SceneVersion> SceneVersions
+    {
+        get => _sceneVersions;
+        set => _sceneVersions = value ?? [];
+    }
+}
+
+/// <summary>Named snapshot of a 3D scene stored inside a <see cref="StudioModel"/>.</summary>
+public sealed class SceneVersion
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public string Name { get; set; } = string.Empty;
+    public string SavedAt { get; set; } = string.Empty;
+
+    /// <summary>Serialized 3D scene JSON (<c>gpss-studio-scene</c>).</summary>
+    public string Data { get; set; } = string.Empty;
 }
 
 /// <summary>One level of a structural scheme: TEB nodes, connections between their ports and decorations.</summary>

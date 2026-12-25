@@ -58,6 +58,9 @@ function parseFlow(raw: unknown): Flow {
   }
 
   const flow: Flow = { interval, horizon };
+  if (raw.streams !== undefined) flow.streams = raw.streams as Flow['streams'];
+  if (raw.resources !== undefined) flow.resources = raw.resources as number;
+  if (raw.warmUp !== undefined) flow.warmUp = raw.warmUp as number;
 
   const spread = own(raw, 'spread');
   if (spread !== undefined) {
@@ -180,6 +183,7 @@ function parseStation(raw: unknown, label: string): Station {
   }
 
   const station: Station = { order, duration, channels, limit };
+  if (raw.policy !== undefined) station.policy = raw.policy as Station['policy'];
 
   const spread = own(raw, 'spread');
   if (spread !== undefined) {
@@ -356,7 +360,7 @@ function parseItem(raw: unknown, index: number): SceneItem {
   return item;
 }
 
-function validateIntegrity(items: SceneItem[]): void {
+function validateIntegrity(items: SceneItem[], flow: Flow): void {
   const byId = new Map<number, SceneItem>();
   const stationsById = new Map<number, { item: SceneItem; station: Station }>();
 
@@ -377,6 +381,9 @@ function validateIntegrity(items: SceneItem[]): void {
     }
   }
 
+  for (const [index, stream] of (flow.streams ?? []).entries()) {
+    if (!stationsById.has(stream.entry)) throw new Error('Поток ' + (index + 1) + '. Входной этап отсутствует.');
+  }
   const orders = new Set<number>();
   for (const { station } of stationsById.values()) {
     if (orders.has(station.order)) {
@@ -468,7 +475,7 @@ export function encodeScene(items: SceneItem[], flow: Flow): string {
     flow: parseFlow(flow),
     items: items.map(parseItem),
   };
-  validateIntegrity(payload.items);
+  validateIntegrity(payload.items, payload.flow);
   const json = JSON.stringify(payload, null, 2);
   if (utf8ByteLength(json) > MAX_SCENE_FILE_BYTES) {
     throw new Error('Размер файла сцены превышает допустимый лимит 4 МБ.');
@@ -516,7 +523,7 @@ export function decodeScene(text: string): SceneFileData {
   }
 
   const items = rawItems.map((entry, index) => parseItem(entry, index));
-  validateIntegrity(items);
+  validateIntegrity(items, flow);
 
   return { items, flow };
 }

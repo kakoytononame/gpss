@@ -25,6 +25,8 @@ public sealed class Transaction
     internal long ChainSequence { get; set; }
     internal bool OnFutureChain { get; set; }
     internal LinkedListNode<Transaction>? CurrentChainNode { get; set; }
+    internal Storage? ReservedStorage { get; set; }
+    internal int ReservedUnits { get; set; }
 
     /// <summary>Remaining ADVANCE time of a preempted transaction.</summary>
     internal double? PreemptedRemainingTime { get; set; }

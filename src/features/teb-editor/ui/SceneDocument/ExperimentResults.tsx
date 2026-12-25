@@ -1,4 +1,5 @@
 import { downloadTextFile } from '../../../../shared/lib/utils';
+import { ConstructorComparison } from './ConstructorComparison';
 import { displayMetric, measures, reportCsv, stageRows, stageColumns, type ExperimentResult } from './experimentReport';
 
 interface Props {
@@ -17,7 +18,9 @@ export function ExperimentResults({ result, baseline, onBaseline, unavailable }:
         {baseline && <button onClick={() => onBaseline(null)}>Убрать сравнение</button>}
         <button onClick={() => downloadTextFile('gpss-results.csv', reportCsv(result, baseline), 'text/csv;charset=utf-8')}>Скачать CSV</button>
       </div>
-      <h4>За весь прогон · {result.flow.horizon} ед. времени</h4>
+      <h4>
+        Период наблюдения · {result.flow.horizon} ед. времени {result.flow.warmUp ? 'после разогрева ' + result.flow.warmUp : ''}
+      </h4>
       {baseline && (
         <p>
           Базовый прогон · {baseline.flow.horizon} ед. времени, интервал {baseline.flow.interval}, этапов {baseline.route.length}. Сравнение действует до смены
@@ -89,9 +92,11 @@ export function ExperimentResults({ result, baseline, onBaseline, unavailable }:
         </div>
       ))}
       <p>
-        Возвраты учитываются при каждом посещении этапа. Время в системе усредняется по вышедшим заявкам, ожидание — по начавшим обслуживание, включая нулевое
-        ожидание. Прочерк означает, что наблюдений нет.
+        На начало периода показаны заявки, поступившие до конца разогрева и ещё находящиеся в системе. Каждый цикл замкнутого источника учитывается как новое
+        обращение. Время в системе усредняется по вышедшим заявкам, ожидание — по начавшим обслуживание, включая нулевое ожидание. Прочерк означает, что
+        наблюдений нет.
       </p>
+      <ConstructorComparison result={result} />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { downloadTextFile } from '../../../../shared/lib/utils';
-import { displayMetric, seriesCsv, seriesRows } from './experimentReport';
+import { displayMetric, seriesCsv, intervalRows, seriesColumns } from './experimentReport';
 import { replicationSeed, type useSceneSeries } from './useSceneSeries';
 
 export function ReplicationPanel({ series, problem, seed }: { series: ReturnType<typeof useSceneSeries>; problem: string; seed?: number }) {
@@ -41,16 +41,16 @@ export function ReplicationPanel({ series, problem, seed }: { series: ReturnType
             <table aria-label="Статистика серии" className="scene-stage-table">
               <thead>
                 <tr>
-                  {['Показатель', 'Наблюдений', 'Среднее', 'Минимум', 'Максимум'].map((name) => (
+                  {seriesColumns.map((name) => (
                     <th key={name}>{name}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {seriesRows(results).map((row) => (
+                {intervalRows(results).map((row) => (
                   <tr key={row[0]}>
                     {row.map((v, k) => (
-                      <td key={k} data-field={['Показатель', 'Наблюдений', 'Среднее', 'Минимум', 'Максимум'][k]}>
+                      <td key={k} data-field={seriesColumns[k]}>
                         {displayMetric(v)}
                       </td>
                     ))}
@@ -60,8 +60,8 @@ export function ReplicationPanel({ series, problem, seed }: { series: ReturnType
             </table>
           </div>
           <p>
-            Среднее по завершённым прогонам с доступным значением. Минимум и максимум показывают наблюдаемый диапазон. В CSV сохраняются результаты каждого
-            прогона с его начальным числом.
+            Среднее и 95%-й доверительный интервал Стьюдента по завершённым прогонам. Для интервала нужны хотя бы два наблюдения. Минимум и максимум показывают
+            наблюдаемый диапазон. В CSV сохраняются результаты каждого прогона с его начальным числом.
           </p>
         </>
       )}

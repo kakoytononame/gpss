@@ -1,3 +1,4 @@
+import { pathLength } from './operatingRules';
 import type { SceneItem } from './catalog';
 import type { Source, StationItem } from './line';
 import { bindingFor } from './playback';
@@ -41,6 +42,7 @@ export interface Marker {
 function bindings(items: SceneItem[], route: StationItem[], source: Source) {
   const nodes = new Map<string, Stop>();
   const links: [Stop, Stop][] = [];
+  const paths = new Map<string, Stop>();
   const link = (a?: Stop, b?: Stop) => {
     if (a && b && a !== b) links.push([a, b]);
   };
@@ -53,6 +55,7 @@ function bindings(items: SceneItem[], route: StationItem[], source: Source) {
       const work: Stop = { item, phase: 'work' };
       nodes.set('queue:WAIT' + n, wait);
       nodes.set('queue:BUSY' + n, work);
+      nodes.set('queue:DOCK' + n, { item, phase: 'wait' });
       nodes.set('queue:LOSS' + n, { item: wait.item, phase: 'loss' });
       if (wait.item !== work.item) link(wait, work);
       return { wait, work };
@@ -80,14 +83,17 @@ function bindings(items: SceneItem[], route: StationItem[], source: Source) {
           const target = byId.get(edge.to);
           if (edge.output) return exits.get(edge.to);
           if (!target) return undefined;
-          return target.wait.item === target.work.item ? target.work : target.wait;
+          return work.item.station?.policy?.speed || target.wait.item === target.work.item ? target.work : target.wait;
         });
-        for (const target of destinations) link(work, target);
+        destinations.forEach((target, k) => {
+          link(work, target);
+          if (target) paths.set('PATH' + (i + 1) + 'X' + (k + 1), target);
+        });
         nodes.set('queue:MOVE' + (i + 1), { item: work.item, phase: 'move', next: destinations.length === 1 ? destinations[0] : undefined });
         return;
       }
       const station = stations[i + 1];
-      const next = station ? (station.wait.item === station.work.item ? station.work : station.wait) : exit;
+      const next = station ? (work.item.station?.policy?.speed || station.wait.item === station.work.item ? station.work : station.wait) : exit;
       nodes.set('queue:MOVE' + (i + 1), { item: work.item, phase: 'move', next });
       link(work, next);
     });
@@ -105,12 +111,12 @@ function bindings(items: SceneItem[], route: StationItem[], source: Source) {
       stops.forEach((s, i) => link(stops[i - 1], s));
     }
   }
-  return { nodes, links };
+  return { nodes, links, paths };
 }
 
 // Строим интервалы пребывания один раз, не полагаясь на порядок отрисовки или направление перемотки.
 export function planMotion(items: SceneItem[], route: StationItem[], source: Source, view: Timeline): MotionPlan {
-  const { nodes, links } = bindings(items, route, source);
+  const { nodes, links, paths } = bindings(items, route, source);
   const visits: Visit[] = [];
   const open = new Map<Stop, Map<number, Visit>>();
   const previous = new Map<number, Visit>();
@@ -118,9 +124,22 @@ export function planMotion(items: SceneItem[], route: StationItem[], source: Sou
   const remaining = new Map<Stop, number>();
   const unknown = new Set<Stop>();
   const generated = new Map<number, Stop>();
+  const destination = new Map<number, Stop>();
+  const pulses = new Map<number, Visit>();
   for (const event of view.journal) {
     const { Time: time, Transaction: id, Delta: delta } = event;
     if (time >= view.through) break;
+    if (source === 'line' && event.Kind === 'queue') {
+      const path = paths.get(event.Name);
+      if (path) {
+        if (delta > 0) destination.set(id, path);
+        else destination.delete(id);
+      }
+      if (delta > 0 && event.Name.startsWith('STREAM')) {
+        const pulse = pulses.get(id);
+        if (pulse) pulse.end = Math.min(time, pulse.end);
+      }
+    }
     const stop = nodes.get(event.Kind + ':' + (event.Kind === 'block' ? event.Block : event.Name));
     if (!stop) continue;
     if (source === 'line' && event.Name === 'INPUT') {
@@ -155,6 +174,8 @@ export function planMotion(items: SceneItem[], route: StationItem[], source: Sou
     if (delta <= 0) continue;
     const ending = stop.phase === 'exit' || stop.phase === 'loss';
     const next: Visit = { stop, id, start: time, end: ending ? time + 1.6 : Infinity, units: delta, entrySlot: active.size };
+    if (stop.phase === 'move') next.target = destination.get(id);
+    if (ending) pulses.set(id, next);
     if (!ending) active.set(id, next);
     visits.push(next);
   }
@@ -163,10 +184,10 @@ export function planMotion(items: SceneItem[], route: StationItem[], source: Sou
     if (start === end && source !== 'current') continue;
     const last = previous.get(id);
     // Два привязанных показателя могут наблюдать один и тот же транзакт одновременно.
-    const origin = last && last.end <= start ? last.stop : undefined;
-    next.previous = origin ?? (!last ? generated.get(id) : undefined);
+    const origin = last && last.end <= start && last.stop.phase !== 'exit' && last.stop.phase !== 'loss' ? last.stop : undefined;
+    next.previous = origin ?? (!last || last.stop.phase === 'exit' || last.stop.phase === 'loss' ? generated.get(id) : undefined);
     if (last && origin?.phase === 'move') {
-      last.target = stop;
+      if (!origin.item.station?.policy?.speed || (!last.target && !origin.next)) last.target = stop;
       last.targetSlot = next.entrySlot;
     }
     if (source === 'current' && origin && origin !== stop && origin.item.id !== stop.item.id) {
@@ -215,7 +236,10 @@ export function frameAt(plan: MotionPlan, time: number): Marker[] {
     const progress = Number.isFinite(duration) ? elapsed / duration : 0;
     if (stop.phase === 'move') {
       // Незавершённое перемещение не имеет отметки выхода. Не дорисовываем прибытие.
-      const fraction = Number.isFinite(end) ? progress : Math.min(0.95, elapsed / (stop.item.station?.transfer || 1));
+      const policy = stop.item.station?.policy;
+      const to = visit.target ?? stop.next;
+      const delay = policy?.speed && to ? pathLength([stop.item, ...(policy.points ?? []), to.item]) / policy.speed : stop.item.station?.transfer;
+      const fraction = Number.isFinite(end) ? progress : Math.min(0.95, elapsed / (delay || 1));
       markers.push({ id, stop, slot, progress, phase: 'move', from: visit.previous, to: visit.target ?? stop.next, targetSlot: visit.targetSlot, fraction });
       continue;
     }

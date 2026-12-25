@@ -13,7 +13,12 @@ export function startOf(route: StationItem[]) {
 }
 
 export function steps(items: SceneItem[]) {
-  return items.filter((i): i is StationItem => !!i.station).sort((a, b) => a.station.order - b.station.order || a.id - b.id);
+  const stages = items.filter((i): i is StationItem => !!i.station).sort((a, b) => a.station.order - b.station.order || a.id - b.id);
+  return stages.map((s, i) => {
+    if (!s.station.policy?.speed) return s;
+    const targets = s.links ? s.links.map((e) => items.find((item) => item.id === e.to)) : [stages[i + 1] ?? items.find((item) => item.observe === -1)];
+    return { ...s, targets };
+  });
 }
 
 export function manualItems(items: SceneItem[]) {

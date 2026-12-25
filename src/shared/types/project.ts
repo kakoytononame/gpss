@@ -39,6 +39,14 @@ export interface ProjectReport {
   Fragments: ReportFragment[];
 }
 
+export interface SceneVersion {
+  Id: string;
+  Name: string;
+  SavedAt: string;
+  /** Serialized 3D scene JSON (`gpss-studio-scene`). */
+  Data: string;
+}
+
 export interface StudioModel {
   Name: string;
   Description?: string | null;
@@ -48,6 +56,8 @@ export interface StudioModel {
   Forms: string[];
   /** Contents of the forms (Form.fog) found when the project was imported. */
   UserForms?: StudioForm[];
+  /** Named 3D scene snapshots stored with the model (missing in older projects). */
+  SceneVersions?: SceneVersion[];
 }
 
 /** User form of a model: input data bound to operands, entry / dynamic layouts, indicators and plan. */

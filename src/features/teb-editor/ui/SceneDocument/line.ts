@@ -1,9 +1,14 @@
 import type { RouteLink, SceneItem, Station } from './catalog';
 import { initialItems, readItems } from './catalog';
 import { cleanRoutes, manualRoute, routeBinding, startOf, steps } from './routes';
+import { extraFlowProblem, operationalProblem, policyProblem, type Stream } from './operatingRules';
+import { networkText } from './networkText';
 export { steps } from './routes';
 
 export interface Flow {
+  streams?: Stream[];
+  resources?: number;
+  warmUp?: number;
   interval: number;
   horizon: number;
   spread?: number;
@@ -12,7 +17,7 @@ export interface Flow {
   batch?: number;
 }
 export const defaultFlow: Flow = { interval: 4, horizon: 120 };
-export type StationItem = SceneItem & { station: Station };
+export type StationItem = SceneItem & { station: Station; targets?: (SceneItem | undefined)[] };
 export type Source = 'line' | 'demo' | 'current';
 
 export function loadFlow(key: string): Flow {
@@ -69,12 +74,14 @@ export function removeItem(items: SceneItem[], id: number) {
 }
 
 export function flowProblem(flow: Flow) {
+  const extra = extraFlowProblem(flow);
+  if (extra) return extra;
   if (
     !Number.isFinite(flow.interval) ||
     flow.interval < 0.01 ||
     flow.interval > 100000 ||
     !Number.isFinite(flow.horizon) ||
-    flow.horizon <= flow.interval ||
+    flow.horizon <= (flow.streams?.length ? 0 : flow.interval) ||
     flow.horizon > 1000000
   )
     return 'Укажите интервал от 0,01 до 100 000 и время прогона больше интервала, до 1 000 000.';
@@ -88,7 +95,7 @@ export function flowProblem(flow: Flow) {
     return 'Начальное число генератора должно быть целым от 1 до 2 147 483 646.';
   if (flow.batch !== undefined && (!Number.isInteger(flow.batch) || flow.batch < 1 || flow.batch > 10000))
     return 'Размер партии должен быть целым от 1 до 10 000.';
-  if (!flow.batch && Math.ceil(flow.horizon / flow.interval) > 10000)
+  if (!flow.streams?.length && !flow.batch && Math.ceil((flow.horizon + (flow.warmUp ?? 0)) / flow.interval) > 10000)
     return 'За один прогон допускается до 10 000 поступлений. Увеличьте интервал или сократите время прогона.';
   return '';
 }
@@ -104,6 +111,8 @@ function validSpread(value: number | undefined, base: number) {
 }
 
 function stationProblem(s: Station) {
+  const extra = policyProblem(s.policy);
+  if (extra) return 'Этап ' + s.order + '. ' + extra;
   if (
     (s.exponential !== undefined && typeof s.exponential !== 'boolean') ||
     (s.noWait !== undefined && typeof s.noWait !== 'boolean') ||
@@ -150,6 +159,7 @@ export function storableItems(items: SceneItem[], previous: SceneItem[]) {
             duration: prior.duration,
             channels: prior.channels,
             limit: prior.limit,
+            ...(prior.policy ? { policy: prior.policy } : {}),
             ...(prior.exponential ? { exponential: true } : {}),
             ...(prior.noWait ? { noWait: true } : {}),
             ...(prior.spread ? { spread: prior.spread } : {}),
@@ -168,7 +178,7 @@ function formatFraction(weight: number, total: number) {
   return ratio.toFixed(digits).replace(/\.?0+$/, '');
 }
 
-function validateManualRoute(route: StationItem[]) {
+function validateManualRoute(route: StationItem[], flow: Flow) {
   const byId = new Map<number, StationItem>();
   for (const item of route) {
     const n = item.station.order;
@@ -208,8 +218,8 @@ function validateManualRoute(route: StationItem[]) {
       }
     }
   }
-  const reachable = new Set<number>([start.id]);
-  const forwardQueue: number[] = [start.id];
+  const reachable = new Set<number>(flow.streams?.length ? flow.streams.map((s) => s.entry) : [start.id]);
+  const forwardQueue: number[] = Array.from(reachable);
   for (let i = 0; i < forwardQueue.length; i++) {
     const current = byId.get(forwardQueue[i]);
     for (const link of current?.links ?? []) {
@@ -221,6 +231,7 @@ function validateManualRoute(route: StationItem[]) {
   const unreachable = route.filter((item) => !reachable.has(item.id));
   if (unreachable.length) {
     const orders = unreachable.map((item) => item.station.order).join(', ');
+    if (flow.streams?.length) return 'Нет пути от входных потоков к этапам ' + orders + '.';
     return unreachable.length === 1
       ? 'Этап ' + orders + ' недостижим из стартового этапа ' + start.station.order + '.'
       : 'Этапы ' + orders + ' недостижимы из стартового этапа ' + start.station.order + '.';
@@ -265,7 +276,9 @@ export function validateLine(route: StationItem[], flow: Flow) {
     const error = stationProblem(s);
     if (error) return error;
   }
-  if (manualRoute(route)) return validateManualRoute(route);
+  const extra = operationalProblem(route, flow);
+  if (extra) return extra;
+  if (manualRoute(route)) return validateManualRoute(route, flow);
   return '';
 }
 
@@ -273,6 +286,8 @@ export function validateLine(route: StationItem[], flow: Flow) {
 export function lineText(route: StationItem[], flow: Flow) {
   const problem = validateLine(route, flow);
   if (problem) throw new Error(problem);
+  if (flow.streams?.length || route.some((s) => s.station.policy && Object.values(s.station.policy).some((v) => !!v)))
+    return networkText(route, flow, formatFraction);
   const manual = manualRoute(route);
   const byId = new Map(route.map((item) => [item.id, item]));
   const interval = flow.exponential ? '(Exponential(1,0,' + flow.interval + '))' : String(flow.interval);
@@ -337,9 +352,16 @@ export function lineText(route: StationItem[], flow: Flow) {
 
   if (!manual) main.push('TERMINATE');
   const exits = Array.from(outputIds, (id) => ['EXIT' + id + ' QUEUE OUT' + id, 'TERMINATE']).flat();
-  return [...defs, ...main, ...overflow, ...exits, 'GENERATE ' + flow.horizon, 'TERMINATE 1', ...(flow.seed ? ['RMULT ' + flow.seed] : []), 'START 1'].join(
-    '\n',
-  );
+  return [
+    ...defs,
+    ...main,
+    ...overflow,
+    ...exits,
+    'GENERATE ' + (flow.horizon + (flow.warmUp ?? 0)),
+    'TERMINATE 1',
+    ...(flow.seed ? ['RMULT ' + flow.seed] : []),
+    'START 1',
+  ].join('\n');
 }
 
 export function lineBinding(item: SceneItem, route: StationItem[]) {

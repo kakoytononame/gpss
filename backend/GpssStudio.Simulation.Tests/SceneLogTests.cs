@@ -233,7 +233,7 @@ public sealed class SceneLogTests
     }
 
     [Fact]
-    public void Truncation_CapsAt50000Events_SetsTruncatedOnlyOnOverflow_AndResetsOnClear()
+    public void Truncation_CapsAt200000Events_SetsTruncatedOnlyOnOverflow_AndResetsOnClear()
     {
         // Each transaction emits 4 events: GENERATE (+1, -1) and TERMINATE (+1, -1).
         const string model = """
@@ -244,33 +244,167 @@ public sealed class SceneLogTests
         var (exactSession, _) = SimulationSession.Create(model, "Граница", captureScene: true);
         Assert.NotNull(exactSession);
 
-        // Exactly 12,500 * 4 = 50,000 events -> fits limit, Truncated == false.
-        var exactResult = exactSession.Execute("START 12500");
+        // Exactly 50,000 * 4 = 200,000 events -> fits limit, Truncated == false.
+        var exactResult = exactSession.Execute("START 50000");
         Assert.True(exactResult.Success, exactResult.RuntimeError);
         var exactScene = exactSession.SceneSnapshot();
         Assert.Equal(SceneRecorder.MaxEvents, exactScene.Events.Count);
         Assert.False(exactScene.Truncated);
-        Assert.Equal(new SceneEvent(12500, 12500, 2, "block", "TERMINATE", -1), exactScene.Events[^1]);
+        Assert.Equal(new SceneEvent(50000, 50000, 2, "block", "TERMINATE", -1), exactScene.Events[^1]);
 
-        // One more transaction pushes over 50,000 -> Truncated == true, count stays 50,000.
+        // Legacy unpaginated snapshot stays capped at 50,000 events and marks Truncated == true.
+        var legacyFromFull = exactSession.SceneLegacySnapshot();
+        Assert.Equal(SceneRecorder.LegacySnapshotLimit, legacyFromFull.Events.Count);
+        Assert.True(legacyFromFull.Truncated);
+        Assert.Null(legacyFromFull.Offset);
+        Assert.Null(legacyFromFull.Limit);
+        Assert.Null(legacyFromFull.Total);
+        Assert.Null(legacyFromFull.HasMore);
+        Assert.Null(legacyFromFull.Revision);
+        Assert.Equal(exactScene.Events[0], legacyFromFull.Events[0]);
+        Assert.Equal(exactScene.Events[SceneRecorder.LegacySnapshotLimit - 1], legacyFromFull.Events[^1]);
+
+        // One more transaction pushes over 200,000 -> Truncated == true, count stays 200,000.
         var overflowResult = exactSession.Execute("START 1");
         Assert.True(overflowResult.Success, overflowResult.RuntimeError);
         var overflowScene = exactSession.SceneSnapshot();
         Assert.Equal(SceneRecorder.MaxEvents, overflowScene.Events.Count);
         Assert.True(overflowScene.Truncated);
         Assert.Equal(new SceneEvent(1, 1, 1, "block", "GENERATE", 1), overflowScene.Events[0]);
-        Assert.Equal(new SceneEvent(12500, 12500, 2, "block", "TERMINATE", -1), overflowScene.Events[^1]);
+        Assert.Equal(new SceneEvent(50000, 50000, 2, "block", "TERMINATE", -1), overflowScene.Events[^1]);
+
+        // Previously taken snapshot remains immutable after overflow and CLEAR.
+        Assert.False(exactScene.Truncated);
 
         // CLEAR resets Truncated back to false and allows capturing a fresh run.
         exactSession.Execute("CLEAR");
         var cleared = exactSession.SceneSnapshot();
         Assert.Empty(cleared.Events);
         Assert.False(cleared.Truncated);
+        Assert.Equal(SceneRecorder.MaxEvents, exactScene.Events.Count);
+        Assert.Equal(new SceneEvent(50000, 50000, 2, "block", "TERMINATE", -1), exactScene.Events[^1]);
 
         exactSession.Execute("START 1");
         var restarted = exactSession.SceneSnapshot();
         Assert.Equal(4, restarted.Events.Count);
         Assert.False(restarted.Truncated);
+    }
+
+    [Fact]
+    public void LegacySnapshot_Exact50000Events_IsNotTruncated_AndOmitsPagingMetadataInJson()
+    {
+        const string model = """
+                  GENERATE 1
+                  TERMINATE 1
+            """;
+
+        var (session, _) = SimulationSession.Create(model, "Совместимость", captureScene: true);
+        Assert.NotNull(session);
+
+        // 12,500 * 4 = 50,000 events -> fits legacy limit without truncation.
+        var result = session.Execute("START 12500");
+        Assert.True(result.Success, result.RuntimeError);
+
+        var legacy = session.SceneLegacySnapshot();
+        Assert.Equal(SceneRecorder.LegacySnapshotLimit, legacy.Events.Count);
+        Assert.False(legacy.Truncated);
+
+        var json = JsonSerializer.Serialize(legacy, new JsonSerializerOptions { PropertyNamingPolicy = null });
+        using var doc = JsonDocument.Parse(json);
+        Assert.False(doc.RootElement.GetProperty("Truncated").GetBoolean());
+        Assert.False(doc.RootElement.TryGetProperty("Offset", out _));
+        Assert.False(doc.RootElement.TryGetProperty("Limit", out _));
+        Assert.False(doc.RootElement.TryGetProperty("Total", out _));
+        Assert.False(doc.RootElement.TryGetProperty("HasMore", out _));
+        Assert.False(doc.RootElement.TryGetProperty("Revision", out _));
+
+        // 1 more transaction -> 50,004 events stored without full-log truncation, but legacy view caps at 50,000 + Truncated=true.
+        session.Execute("START 1");
+        var cappedLegacy = session.SceneLegacySnapshot();
+        Assert.Equal(SceneRecorder.LegacySnapshotLimit, cappedLegacy.Events.Count);
+        Assert.True(cappedLegacy.Truncated);
+
+        var full = session.SceneSnapshot();
+        Assert.Equal(SceneRecorder.LegacySnapshotLimit + 4, full.Events.Count);
+        Assert.False(full.Truncated);
+    }
+
+    [Fact]
+    public void ScenePage_SlicesAcrossChunks_PreservesImmutability_AndAdvancesRevisionOnResetAndClear()
+    {
+        const string model = """
+                  GENERATE 1
+                  TERMINATE 1
+            """;
+
+        var (session, _) = SimulationSession.Create(model, "Страницы", captureScene: true);
+        Assert.NotNull(session);
+
+        // 3,100 * 4 = 12,400 events -> crosses multiple 4096-event chunks and 3 pages of 5,000.
+        Assert.True(session.Execute("START 3100").Success);
+
+        var page1 = session.ScenePage(0, 5_000);
+        var page2 = session.ScenePage(5_000, 5_000);
+        var page3 = session.ScenePage(10_000, 5_000);
+        var beyond = session.ScenePage(15_000, 5_000);
+
+        Assert.Equal(5_000, page1.Events.Count);
+        Assert.Equal(0, page1.Offset);
+        Assert.Equal(5_000, page1.Limit);
+        Assert.Equal(12_400, page1.Total);
+        Assert.True(page1.HasMore);
+        Assert.False(page1.Truncated);
+        Assert.NotNull(page1.Revision);
+
+        Assert.Equal(5_000, page2.Events.Count);
+        Assert.Equal(5_000, page2.Offset);
+        Assert.True(page2.HasMore);
+        Assert.Equal(page1.Revision, page2.Revision);
+
+        Assert.Equal(2_400, page3.Events.Count);
+        Assert.Equal(10_000, page3.Offset);
+        Assert.False(page3.HasMore);
+        Assert.Equal(page1.Revision, page3.Revision);
+
+        Assert.Empty(beyond.Events);
+        Assert.False(beyond.HasMore);
+        Assert.Equal(12_400, beyond.Total);
+        Assert.Equal(page1.Revision, beyond.Revision);
+
+        var combined = page1.Events.Concat(page2.Events).Concat(page3.Events).ToList();
+        Assert.Equal(session.SceneSnapshot().Events, combined);
+
+        // Appending more events does not change previously captured pages or bump Revision.
+        Assert.True(session.Execute("START 10").Success);
+        var afterAppend = session.ScenePage(12_400, 5_000);
+        Assert.Equal(40, afterAppend.Events.Count);
+        Assert.Equal(page1.Revision, afterAppend.Revision);
+        Assert.Equal(5_000, page1.Events.Count);
+        Assert.Equal(2_400, page3.Events.Count);
+
+        // RESET preserves history but advances Revision so an in-flight paged reader restarts cleanly.
+        Assert.True(session.Execute("RESET").Success);
+        var afterReset = session.ScenePage(0, 5_000);
+        Assert.True(afterReset.Revision > page1.Revision);
+        Assert.Equal(12_440, afterReset.Total);
+
+        // CLEAR empties log and advances Revision again; earlier page1 slice stays immutable.
+        var savedFirstEvent = page1.Events[0];
+        var savedLastPage1Event = page1.Events[^1];
+        Assert.True(session.Execute("CLEAR").Success);
+        var afterClear = session.ScenePage(0, 5_000);
+        Assert.True(afterClear.Revision > afterReset.Revision);
+        Assert.Empty(afterClear.Events);
+        Assert.Equal(0, afterClear.Total);
+        Assert.False(afterClear.HasMore);
+        Assert.Equal(savedFirstEvent, page1.Events[0]);
+        Assert.Equal(savedLastPage1Event, page1.Events[^1]);
+
+        // Clamps oversized limit and rejects invalid offset/limit.
+        var clamped = session.ScenePage(0, SceneRecorder.MaxPageLimit + 1_000);
+        Assert.Equal(SceneRecorder.MaxPageLimit, clamped.Limit);
+        Assert.Throws<ArgumentOutOfRangeException>(() => session.ScenePage(-1, 5_000));
+        Assert.Throws<ArgumentOutOfRangeException>(() => session.ScenePage(0, 0));
     }
 
     private static Dictionary<int, int> BlockOccupancyAt(IReadOnlyList<SceneEvent> events, double time)

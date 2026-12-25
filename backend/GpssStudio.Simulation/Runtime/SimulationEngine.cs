@@ -805,6 +805,7 @@ public sealed class SimulationEngine : IEvaluationContext
     /// </summary>
     public double? Displace(Transaction transaction, int destination)
     {
+        ReleaseReservation(transaction);
         double? residual = null;
         if (transaction.OnFutureChain)
         {
@@ -1083,6 +1084,7 @@ public sealed class SimulationEngine : IEvaluationContext
 
     public void WaitOnStorage(Transaction transaction, Storage storage, int units)
     {
+        ReleaseReservation(transaction);
         // Priority order, FIFO within a priority class (as the facility delay chain).
         RemoveFromCurrentChain(transaction);
         var node = storage.DelayChain.Last;
@@ -1111,6 +1113,15 @@ public sealed class SimulationEngine : IEvaluationContext
         Series.Record($"S:{storage.Name}", AbsoluteClock, storage.Used);
     }
 
+    internal void ReleaseReservation(Transaction transaction)
+    {
+        if (transaction.ReservedStorage is not { } storage) return;
+        storage.Reserved -= transaction.ReservedUnits;
+        transaction.ReservedStorage = null;
+        transaction.ReservedUnits = 0;
+        WakeStorageWaiters(storage);
+    }
+
     public void LeaveStorage(Storage storage, int units)
     {
         if (storage.Used < units)
@@ -1133,7 +1144,7 @@ public sealed class SimulationEngine : IEvaluationContext
             return;
         }
 
-        var available = storage.Remaining;
+        var available = storage.Remaining - storage.Reserved;
         var node = storage.DelayChain.First;
         while (node is not null && available > 0)
         {
@@ -1141,6 +1152,11 @@ public sealed class SimulationEngine : IEvaluationContext
             if (node.Value.Units <= available)
             {
                 available -= node.Value.Units;
+                // Между LEAVE и повторной попыткой ENTER другой транзакт может
+                // успеть войти в том же такте. Сохраняем место за вызванным из очереди.
+                storage.Reserved += node.Value.Units;
+                node.Value.Transaction.ReservedStorage = storage;
+                node.Value.Transaction.ReservedUnits = node.Value.Units;
                 storage.DelayChain.Remove(node);
                 AddToCurrentChain(node.Value.Transaction);
             }

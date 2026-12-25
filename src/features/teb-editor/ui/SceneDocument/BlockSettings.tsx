@@ -1,3 +1,4 @@
+import { StationRules } from './StationRules';
 import { catalog, demoLabels, itemTitle, type SceneItem, type Station } from './catalog';
 import type { Source, StationItem } from './line';
 import type { Timeline } from './timeline';
@@ -122,6 +123,7 @@ export function BlockSettings({ items = [], item, route, source, view, change }:
                     min="0"
                     max="100000"
                     step="any"
+                    disabled={!!station.policy?.speed}
                     value={transfer}
                     onChange={(e) => {
                       const nextTransfer = Number(e.target.value);
@@ -141,7 +143,7 @@ export function BlockSettings({ items = [], item, route, source, view, change }:
                     max="100000"
                     step="any"
                     value={transferSpread}
-                    disabled={!(transfer > 0) && !(transferSpread > 0)}
+                    disabled={!!station.policy?.speed || (!(transfer > 0) && !(transferSpread > 0))}
                     onChange={(e) => updateStation({ ...station, transferSpread: Number(e.target.value) })}
                   />
                 </label>
@@ -173,6 +175,7 @@ export function BlockSettings({ items = [], item, route, source, view, change }:
                 <input type="checkbox" checked={!!station.noWait} onChange={(e) => updateStation({ ...station, noWait: e.target.checked, limit: 0 })} />
                 Отказ без ожидания
               </label>
+              <StationRules station={station} change={updateStation} />
               <p>
                 {station.exponential ? 'Задайте среднее время обслуживания.' : 'При времени 5 и разбросе ±1 обработка займёт от 4 до 6 единиц времени.'}{' '}
                 Передача 0 означает мгновенный переход.{' '}
