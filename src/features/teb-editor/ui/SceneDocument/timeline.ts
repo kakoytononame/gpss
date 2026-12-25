@@ -10,7 +10,7 @@ export interface Timeline {
   journal: readonly SceneEvent[];
 }
 
-export function timeline(report: SimulationReport | null, trace: SceneTrace | null, stationCount = 0): Timeline {
+export function timeline(report: SimulationReport | null, trace: SceneTrace | null, stationCount = 0, outputs: number[] = []): Timeline {
   const data = new Map<string, SceneSeries>();
   const events = new Map<string, SceneEvent[]>();
   const blocks = new Map<string, string>();
@@ -18,12 +18,17 @@ export function timeline(report: SimulationReport | null, trace: SceneTrace | nu
   const available = !!trace?.Events.length;
   const journal = trace?.Events ?? [];
   for (const s of report?.Charts.TimeSeries ?? []) data.set(seriesKey(s), s);
-  if (report)
+  if (report) {
+    for (const id of outputs) {
+      const name = 'OUT' + id;
+      if (!data.has('queue:' + name)) data.set('queue:' + name, { Name: name, Kind: 'queue', Points: [[0, 0]] });
+    }
     for (let i = 1; i <= stationCount; i++)
       for (const prefix of ['WAIT', 'BUSY', 'MOVE', 'DONE', 'LOSS']) {
         const name = prefix + i;
         if (!data.has('queue:' + name)) data.set('queue:' + name, { Name: name, Kind: 'queue', Points: [[0, 0]] });
       }
+  }
   for (const row of report?.Sections.find((s) => s.Id === 'blocks')?.Rows ?? []) {
     const key = 'block:' + row[1];
     blocks.set(key, '№' + row[1] + ' ' + row[2] + (row[0] ? ' · ' + row[0] : ''));

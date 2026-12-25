@@ -7,8 +7,10 @@ import { formatValue, reading } from './timeline';
 import { BlockSettings } from './BlockSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { QueueSnapshot } from './QueueSnapshot';
+import { manualRoute, startOf } from './routes';
 
 interface Props {
+  items: SceneItem[];
   run: ReturnType<typeof useSceneRun>;
   route: StationItem[];
   item?: SceneItem;
@@ -20,7 +22,7 @@ interface Props {
   onFlow: (value: Flow) => void;
 }
 
-export function SceneInspector({ run, route, item, change, close, remove, pick, flow, onFlow }: Props) {
+export function SceneInspector({ items, run, route, item, change, close, remove, pick, flow, onFlow }: Props) {
   const { source, report, view, clock, seek } = run;
   const line = source === 'line';
   const [metric, setMetric] = useState('');
@@ -34,7 +36,16 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
   const snapshot = (key: string, title: string, totalOnly = false) =>
     report && <QueueSnapshot metric={key} title={title} view={view} report={report} clock={clock} seek={seek} totalOnly={totalOnly} />;
   const label = key ? (view.blocks.get(key) ?? view.data.get(key)?.Name ?? key) : '';
-  const title = source === 'demo' && item?.stage ? demoLabels[item.stage] : line ? (item?.observe === -1 ? 'Выпущено' : 'В очереди') : label;
+  const title =
+    source === 'demo' && item?.stage
+      ? demoLabels[item.stage]
+      : line
+        ? key === 'queue:INPUT'
+          ? 'Поступило'
+          : item?.observe === -1
+            ? 'Выпущено'
+            : 'В очереди'
+        : label;
   return (
     <aside className="scene-inspector" aria-label={item ? 'Свойства блока' : 'Обзор системы'}>
       <header>
@@ -61,7 +72,7 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
           <AppearanceSettings item={item} change={change} />
         ) : item && tab === 'settings' ? (
           <>
-            <BlockSettings item={item} route={route} source={source} view={view} change={change} />
+            <BlockSettings items={items} item={item} route={route} source={source} view={view} change={change} />
             <div className="scene-in-out">
               <button onClick={() => change({ turns: (item.turns + 1) % 4 })}>Повернуть 90°</button>
               <button onClick={remove}>Удалить</button>
@@ -97,7 +108,7 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
                     {view.events.has('queue:LOSS' + stage) && snapshot('queue:LOSS' + stage, 'Отказы', true)}
                   </>
                 ) : (
-                  snapshot(key, title, line ? item.observe === -1 : source === 'demo' && item.stage === 'FINISHED')
+                  snapshot(key, title, line ? item.observe === -1 || key === 'queue:INPUT' : source === 'demo' && item.stage === 'FINISHED')
                 )}
               </>
             )}
@@ -132,7 +143,9 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
               <p>Выберите на сцене первый блок обработки.</p>
             ) : (
               <>
-                <p>Порядок прохождения заявок · t = {formatValue(clock)}</p>
+                <p>
+                  {manualRoute(route) ? 'Ручные связи · начало ' + itemTitle(startOf(route)!) : 'Порядок прохождения заявок'} · t = {formatValue(clock)}
+                </p>
                 {route.map((i) => {
                   const n = i.station.order;
                   return (
@@ -152,6 +165,17 @@ export function SceneInspector({ run, route, item, change, close, remove, pick, 
                       {!!i.station.transfer && (
                         <span>
                           В пути <b>{value('queue:MOVE' + n)}</b> · Передача {i.station.transfer}
+                        </span>
+                      )}
+                      {i.links && (
+                        <span>
+                          Далее ·{' '}
+                          {i.links
+                            .map((link) => {
+                              const target = route.find((step) => step.id === link.to);
+                              return target ? itemTitle(target) : 'Выпуск №' + (link.to + 1);
+                            })
+                            .join(', ') || 'Завершение'}
                         </span>
                       )}
                     </button>

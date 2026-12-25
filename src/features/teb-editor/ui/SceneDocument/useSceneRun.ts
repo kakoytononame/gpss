@@ -27,8 +27,11 @@ export function useSceneRun(route: StationItem[], flow: Flow) {
   const report = source === 'current' ? current : (result?.report ?? null);
   const trace = source === 'current' ? (history?.report === current ? history?.trace : null) : result?.trace;
   const loadingHistory = source === 'current' && !!current && !!session && history?.report !== current;
-  const count = source === 'line' ? route.length : 0;
-  const view = useMemo(() => timeline(report, trace ?? null, count), [report, trace, count]);
+  const view = useMemo(() => {
+    const stations = source === 'line' ? route : [];
+    const outputs = stations.flatMap((s) => s.links?.filter((e) => e.output).map((e) => e.to) ?? []);
+    return timeline(report, trace ?? null, stations.length, outputs);
+  }, [report, trace, route, source]);
   const start = report?.StartTime ?? 0,
     end = report?.EndTime ?? 0;
   const clock = Math.max(start, Math.min(end, time));

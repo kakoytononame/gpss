@@ -1,5 +1,7 @@
-import type { SceneItem, Station } from './catalog';
+import type { RouteLink, SceneItem, Station } from './catalog';
 import { initialItems, readItems } from './catalog';
+import { cleanRoutes, manualRoute, routeBinding, startOf, steps } from './routes';
+export { steps } from './routes';
 
 export const defaultFlow = { interval: 4, horizon: 120 };
 export type Flow = typeof defaultFlow;
@@ -23,7 +25,7 @@ export function loadLine(key: string, name: string) {
     route.forEach((item, index) => {
       item.station.order = index + 1;
     });
-    return list;
+    return cleanRoutes(list);
   }
   const defaults = initialItems(name);
   const role = (i: SceneItem) => defaults.find((d) => d.id === i.id && d.kind === i.kind)?.stage;
@@ -39,10 +41,6 @@ export function loadLine(key: string, name: string) {
     }
     return item;
   });
-}
-
-export function steps(items: SceneItem[]) {
-  return items.filter((i): i is StationItem => !!i.station).sort((a, b) => a.station.order - b.station.order || a.id - b.id);
 }
 
 export function configure(items: SceneItem[], id: number, patch: Partial<SceneItem>) {
@@ -135,6 +133,101 @@ export function storableItems(items: SceneItem[], previous: SceneItem[]) {
   });
 }
 
+function formatFraction(weight: number, total: number) {
+  const ratio = weight / total;
+  const edge = Math.min(ratio, 1 - ratio);
+  const digits = Math.min(12, Math.max(6, Math.ceil(-Math.log10(edge)) + 2));
+  return ratio.toFixed(digits).replace(/\.?0+$/, '');
+}
+
+function validateManualRoute(route: StationItem[]) {
+  const byId = new Map<number, StationItem>();
+  for (const item of route) {
+    const n = item.station.order;
+    if (!Number.isSafeInteger(item.id) || item.id < 0) return 'Этап ' + n + '. Идентификатор объекта должен быть целым неотрицательным числом.';
+    if (byId.has(item.id)) return 'Этап ' + n + '. Повторяется идентификатор объекта этапа.';
+    byId.set(item.id, item);
+  }
+  const start = startOf(route);
+  if (!start) return 'Укажите стартовый этап маршрута.';
+  for (const item of route) {
+    const n = item.station.order;
+    if (item.inlet !== undefined && (!Number.isSafeInteger(item.inlet) || item.inlet < 0)) {
+      return 'Этап ' + n + '. Идентификатор входа должен быть целым неотрицательным числом.';
+    }
+    const links = item.links ?? [];
+    const seen = new Set<number>();
+    for (const link of links) {
+      if (!Number.isSafeInteger(link.to) || link.to < 0) {
+        return 'Этап ' + n + '. Идентификатор назначения должен быть целым неотрицательным числом.';
+      }
+      if (link.to === item.id) {
+        return 'Этап ' + n + '. Нельзя направлять переход этапа на самого себя.';
+      }
+      if (link.output) {
+        const station = byId.get(link.to);
+        if (station) return 'Этап ' + n + '. Выход маршрута не может совпадать с этапом ' + station.station.order + '.';
+      } else if (!byId.has(link.to)) {
+        return 'Этап ' + n + '. Переход указывает на неизвестный этап.';
+      }
+      if (seen.has(link.to)) {
+        const target = byId.get(link.to);
+        return target ? 'Этап ' + n + '. Повторяется переход к этапу ' + target.station.order + '.' : 'Этап ' + n + '. Повторяется переход к выходу.';
+      }
+      seen.add(link.to);
+      if (!Number.isInteger(link.weight) || link.weight < 1 || link.weight > 1000) {
+        return 'Этап ' + n + '. Вес перехода должен быть целым числом от 1 до 1000.';
+      }
+    }
+  }
+  const reachable = new Set<number>([start.id]);
+  const forwardQueue: number[] = [start.id];
+  for (let i = 0; i < forwardQueue.length; i++) {
+    const current = byId.get(forwardQueue[i]);
+    for (const link of current?.links ?? []) {
+      if (link.output || reachable.has(link.to)) continue;
+      reachable.add(link.to);
+      forwardQueue.push(link.to);
+    }
+  }
+  const unreachable = route.filter((item) => !reachable.has(item.id));
+  if (unreachable.length) {
+    const orders = unreachable.map((item) => item.station.order).join(', ');
+    return unreachable.length === 1
+      ? 'Этап ' + orders + ' недостижим из стартового этапа ' + start.station.order + '.'
+      : 'Этапы ' + orders + ' недостижимы из стартового этапа ' + start.station.order + '.';
+  }
+  const incoming = new Map<number, number[]>();
+  const canExit = new Set<number>();
+  const reverseQueue: number[] = [];
+  for (const item of route) {
+    const links = item.links ?? [];
+    if (!links.length || links.some((link) => link.output)) {
+      canExit.add(item.id);
+      reverseQueue.push(item.id);
+    }
+    for (const link of links) {
+      if (link.output) continue;
+      const parents = incoming.get(link.to);
+      if (parents) parents.push(item.id);
+      else incoming.set(link.to, [item.id]);
+    }
+  }
+  for (let i = 0; i < reverseQueue.length; i++) {
+    for (const parent of incoming.get(reverseQueue[i]) ?? []) {
+      if (canExit.has(parent)) continue;
+      canExit.add(parent);
+      reverseQueue.push(parent);
+    }
+  }
+  const trapped = route.filter((item) => !canExit.has(item.id));
+  if (trapped.length) {
+    const orders = trapped.map((item) => item.station.order).join(', ');
+    return trapped.length === 1 ? 'Этап ' + orders + ' не имеет пути к завершению маршрута.' : 'Замкнутый цикл без пути к завершению: этапы ' + orders + '.';
+  }
+  return '';
+}
+
 export function validateLine(route: StationItem[], flow: Flow) {
   if (!route.length) return 'Выберите объект и назначьте ему роль «Обработка».';
   const flowError = flowProblem(flow);
@@ -144,6 +237,7 @@ export function validateLine(route: StationItem[], flow: Flow) {
     const error = stationProblem(s);
     if (error) return error;
   }
+  if (manualRoute(route)) return validateManualRoute(route);
   return '';
 }
 
@@ -151,19 +245,37 @@ export function validateLine(route: StationItem[], flow: Flow) {
 export function lineText(route: StationItem[], flow: Flow) {
   const problem = validateLine(route, flow);
   if (problem) throw new Error(problem);
+  const manual = manualRoute(route);
+  const byId = new Map(route.map((item) => [item.id, item]));
   const defs: string[] = [],
     main = ['GENERATE ' + flow.interval],
-    overflow: string[] = [];
-  for (const {
-    station: { order: n, channels, duration, limit, spread = 0, transfer = 0, transferSpread = 0 },
-  } of route) {
+    overflow: string[] = [],
+    outputIds = new Set<number>();
+  if (manual) {
+    const start = startOf(route)!;
+    if (start.inlet !== undefined) main.push('QUEUE INPUT');
+    main.push('TRANSFER ,STEP' + start.station.order);
+  }
+
+  const labelOf = (link: RouteLink) => {
+    if (link.output) {
+      outputIds.add(link.to);
+      return 'EXIT' + link.to;
+    }
+    return 'STEP' + byId.get(link.to)!.station.order;
+  };
+
+  for (const item of route) {
+    const { order: n, channels, duration, limit, spread = 0, transfer = 0, transferSpread = 0 } = item.station;
+    const step = manual ? 'STEP' + n + ' ' : '';
     defs.push('UNIT' + n + ' STORAGE ' + channels);
     if (limit > 0) {
-      main.push('TEST L Q$WAIT' + n + ',' + limit + ',OVER' + n);
+      main.push(step + 'TEST L Q$WAIT' + n + ',' + limit + ',OVER' + n, 'QUEUE WAIT' + n);
       overflow.push('OVER' + n + ' QUEUE LOSS' + n, 'TERMINATE');
+    } else {
+      main.push(step + 'QUEUE WAIT' + n);
     }
     main.push(
-      'QUEUE WAIT' + n,
       'ENTER UNIT' + n,
       'DEPART WAIT' + n,
       'QUEUE BUSY' + n,
@@ -175,11 +287,29 @@ export function lineText(route: StationItem[], flow: Flow) {
       main.push('QUEUE MOVE' + n, transferSpread > 0 ? 'ADVANCE ' + transfer + ',' + transferSpread : 'ADVANCE ' + transfer, 'DEPART MOVE' + n);
     }
     main.push('QUEUE DONE' + n);
+    if (!manual) continue;
+    const links = item.links ?? [];
+    if (!links.length) {
+      main.push('TERMINATE');
+      continue;
+    }
+    let remaining = links.reduce((sum, link) => sum + link.weight, 0);
+    for (let i = 0; i < links.length - 1; i++) {
+      const link = links[i];
+      main.push('TRANSFER ' + formatFraction(link.weight, remaining) + ',,' + labelOf(link));
+      remaining -= link.weight;
+    }
+    main.push('TRANSFER ,' + labelOf(links[links.length - 1]));
   }
-  return [...defs, ...main, 'TERMINATE', ...overflow, 'GENERATE ' + flow.horizon, 'TERMINATE 1', 'START 1'].join('\n');
+
+  if (!manual) main.push('TERMINATE');
+  const exits = Array.from(outputIds, (id) => ['EXIT' + id + ' QUEUE OUT' + id, 'TERMINATE']).flat();
+  return [...defs, ...main, ...overflow, ...exits, 'GENERATE ' + flow.horizon, 'TERMINATE 1', 'START 1'].join('\n');
 }
 
 export function lineBinding(item: SceneItem, route: StationItem[]) {
+  const special = routeBinding(item, route);
+  if (special) return special;
   if (item.station) return 'queue:BUSY' + item.station.order;
   if (item.observe === -1 && route.length) return 'queue:DONE' + route.length;
   const target = route.find((i) => i.id === item.observe);

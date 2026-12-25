@@ -287,6 +287,11 @@ export interface Appearance {
   hideLabel?: boolean;
   showIds?: boolean;
 }
+export interface RouteLink {
+  to: number;
+  weight: number;
+  output?: boolean;
+}
 export interface SceneItem {
   id: number;
   kind: Kind;
@@ -299,6 +304,9 @@ export interface SceneItem {
   station?: Station | null;
   observe?: number;
   appearance?: Appearance;
+  links?: RouteLink[];
+  start?: boolean;
+  inlet?: number;
 }
 
 export function itemTitle(item: SceneItem) {
@@ -734,6 +742,21 @@ export function readItems(key: string, name: string): SceneItem[] {
     )
       return data.map((item: SceneItem) => {
         const s = item.station;
+        if (item.links !== undefined) {
+          item.links = Array.isArray(item.links)
+            ? item.links.filter(
+                (edge) =>
+                  edge &&
+                  Number.isSafeInteger(edge.to) &&
+                  Number.isSafeInteger(edge.weight) &&
+                  edge.weight >= 1 &&
+                  edge.weight <= 1000 &&
+                  (!edge.output || edge.output === true),
+              )
+            : [];
+        }
+        if (item.start !== true) delete item.start;
+        if (!Number.isSafeInteger(item.inlet)) delete item.inlet;
         if (item.appearance) item.appearance = restoredAppearance(item.appearance);
         if (!s) return item;
         const delay = (n: number | undefined) => (n !== undefined && Number.isFinite(n) && n >= 0.01 && n <= 100000 ? n : 0);

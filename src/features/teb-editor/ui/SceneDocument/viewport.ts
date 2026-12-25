@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { catalog, demoLabels, supportHeight, type Kind, type SceneItem } from './catalog';
+import { catalog, demoLabels, itemTitle, supportHeight, type Kind, type SceneItem } from './catalog';
 import { modelFor } from './models';
 import { bindingFor } from './playback';
 import { lineBinding, type Source, type StationItem } from './line';
@@ -149,8 +149,9 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
       for (const row of neighbours.sort((a, b) => b.y - a.y)) {
         if (Math.abs(row.y - y) < gap) y = row.y - gap;
       }
-      if (y < gap && v.y < 1) {
-        y = gap;
+      const top = gap + (width < 620 && x + w / 2 > width - 245 ? 36 : 0);
+      if (y < top && v.y < 1) {
+        y = top;
         for (const row of neighbours.reverse()) if (Math.abs(row.y - y) < gap) y = row.y + gap;
       }
       placed.push({ x, y, width: w });
@@ -184,6 +185,7 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
   controls.addEventListener('change', draw);
 
   const ray = new THREE.Raycaster();
+  let connector: ((id: number | null) => void) | null = null;
   const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   let dragged: { id: number; offset: THREE.Vector3; pointer: number } | undefined;
   function ground(event: PointerEvent) {
@@ -200,11 +202,16 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
       true,
     )[0];
     if (!hit) {
-      select(null);
+      if (!connector) select(null);
       return;
     }
     let root = hit.object;
     while (root.parent && root.parent !== scene) root = root.parent;
+    if (connector) {
+      event.stopImmediatePropagation();
+      connector(root.userData.id);
+      return;
+    }
     select(root.userData.id);
     dragged = { id: root.userData.id, offset: root.position.clone().sub(point), pointer: event.pointerId };
     controls.enabled = false;
@@ -247,6 +254,7 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
         traffic.sizes.set(item.id, { width: extent.x, depth: extent.z, base: 0 });
         const label = document.createElement('span');
         label.className = 'scene-label';
+        label.addEventListener('click', () => connector?.(item.id));
         host.append(label);
         const tokens: THREE.Mesh[] = [];
         if (item.kind === 'queue' || item.kind === 'belt' || item.kind === 'machine') {
@@ -279,7 +287,16 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
     draw();
   }
 
-  function show(items: SceneItem[], view: Timeline, source: Source, time: number, route: StationItem[], guides: boolean) {
+  function show(
+    items: SceneItem[],
+    view: Timeline,
+    source: Source,
+    time: number,
+    route: StationItem[],
+    guides: boolean,
+    connecting: boolean,
+    from: number | null,
+  ) {
     traffic.show(items, view, source, time, route, guides);
     for (const item of items) {
       const d = displays.get(item.id);
@@ -290,19 +307,26 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
         source === 'line'
           ? item.station
             ? 'Этап ' + item.station.order
-            : item.observe === -1
-              ? 'Выпуск'
-              : 'Очередь'
+            : key === 'queue:INPUT'
+              ? 'Вход'
+              : item.observe === -1
+                ? 'Выпуск'
+                : 'Очередь'
           : source === 'demo' && item.stage
             ? demoLabels[item.stage]
             : (view.blocks.get(key) ?? view.data.get(key)?.Name);
       const title = item.title?.trim() || name;
       const waiting = source === 'line' && item.station ? reading(view, 'queue:WAIT' + item.station.order, time) : null;
-      const label = item.appearance?.hideLabel
-        ? ''
-        : current
-          ? title + ' · ' + formatValue(current.value) + (waiting ? ' / ждут ' + waiting.value : '')
-          : item.title?.trim() || '';
+      const active = !!item.station || item.observe !== undefined || item.id === from || item.kind === 'entry' || item.kind === 'exit' || item.kind === 'queue';
+      const label = connecting
+        ? active || items.length <= 6
+          ? itemTitle(item)
+          : ''
+        : item.appearance?.hideLabel
+          ? ''
+          : current
+            ? title + ' · ' + formatValue(current.value) + (waiting ? ' / ждут ' + waiting.value : '')
+            : item.title?.trim() || '';
       if (d.label.textContent !== label) {
         d.label.textContent = label;
         d.label.title = catalog[item.kind][0];
@@ -317,6 +341,9 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
   }
 
   return {
+    setConnector(handler: ((id: number | null) => void) | null) {
+      connector = handler;
+    },
     arrange,
     show,
     home,

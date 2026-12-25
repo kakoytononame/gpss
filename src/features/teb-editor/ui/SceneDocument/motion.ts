@@ -1,6 +1,7 @@
 import type { SceneItem } from './catalog';
 import type { Source, StationItem } from './line';
 import { bindingFor } from './playback';
+import { manualRoute, startOf } from './routes';
 import type { Timeline } from './timeline';
 
 export type Phase = 'wait' | 'work' | 'move' | 'exit' | 'loss';
@@ -56,13 +57,41 @@ function bindings(items: SceneItem[], route: StationItem[], source: Source) {
       if (wait.item !== work.item) link(wait, work);
       return { wait, work };
     });
+    const manual = manualRoute(route);
+    const byId = new Map(stations.map((s) => [s.work.item.id, s]));
+    const exits = new Map<number, Stop>();
+    for (const item of items.filter((i) => i.observe === -1)) {
+      const destination: Stop = { item, phase: 'exit' };
+      exits.set(item.id, destination);
+      if (manual) nodes.set('queue:OUT' + item.id, destination);
+    }
+    const first = startOf(route);
+    const input = items.find((i) => i.id === first?.inlet);
+    if (manual && input && first) {
+      const origin: Stop = { item: input, phase: 'work' };
+      nodes.set('queue:INPUT', origin);
+      const station = byId.get(first.id)!;
+      link(origin, station.wait.item === first ? station.work : station.wait);
+    }
     stations.forEach(({ work }, i) => {
+      if (manual) {
+        const outgoing = work.item.links ?? [];
+        const destinations = outgoing.map((edge) => {
+          const target = byId.get(edge.to);
+          if (edge.output) return exits.get(edge.to);
+          if (!target) return undefined;
+          return target.wait.item === target.work.item ? target.work : target.wait;
+        });
+        for (const target of destinations) link(work, target);
+        nodes.set('queue:MOVE' + (i + 1), { item: work.item, phase: 'move', next: destinations.length === 1 ? destinations[0] : undefined });
+        return;
+      }
       const station = stations[i + 1];
       const next = station ? (station.wait.item === station.work.item ? station.work : station.wait) : exit;
       nodes.set('queue:MOVE' + (i + 1), { item: work.item, phase: 'move', next });
       link(work, next);
     });
-    if (exit) nodes.set('queue:DONE' + route.length, exit);
+    if (!manual && exit) nodes.set('queue:DONE' + route.length, exit);
   } else {
     for (const item of items) {
       const key = bindingFor(item, source === 'demo');
@@ -88,11 +117,16 @@ export function planMotion(items: SceneItem[], route: StationItem[], source: Sou
   const seen = new Set<string>();
   const remaining = new Map<Stop, number>();
   const unknown = new Set<Stop>();
+  const generated = new Map<number, Stop>();
   for (const event of view.journal) {
     const { Time: time, Transaction: id, Delta: delta } = event;
     if (time >= view.through) break;
     const stop = nodes.get(event.Kind + ':' + (event.Kind === 'block' ? event.Block : event.Name));
     if (!stop) continue;
+    if (source === 'line' && event.Name === 'INPUT') {
+      generated.set(id, stop);
+      continue;
+    }
     let active = open.get(stop);
     if (!active) {
       active = new Map();
@@ -130,7 +164,7 @@ export function planMotion(items: SceneItem[], route: StationItem[], source: Sou
     const last = previous.get(id);
     // Два привязанных показателя могут наблюдать один и тот же транзакт одновременно.
     const origin = last && last.end <= start ? last.stop : undefined;
-    next.previous = origin;
+    next.previous = origin ?? (!last ? generated.get(id) : undefined);
     if (last && origin?.phase === 'move') {
       last.target = stop;
       last.targetSlot = next.entrySlot;

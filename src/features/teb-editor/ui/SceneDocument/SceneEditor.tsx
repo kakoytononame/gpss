@@ -6,6 +6,8 @@ import { bindingFor } from './playback';
 import { configure, flowProblem, loadFlow, loadLine, removeItem, steps, storableItems, type Source } from './line';
 import { useSceneRun } from './useSceneRun';
 import { SceneInspector } from './SceneInspector';
+import { RoutePanel } from './RoutePanel';
+import { cleanRoutes, connect } from './routes';
 
 interface Props {
   name: string;
@@ -23,6 +25,11 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
   const [localOnly, setLocalOnly] = useState(false);
   const [overview, setOverview] = useState(false);
   const [guides, setGuides] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+  const [from, setFrom] = useState<number | null>(null);
+  const [via, setVia] = useState<number | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const [showLinks, setShowLinks] = useState(true);
   useEffect(() => {
     const narrow = window.matchMedia('(max-width:760px)');
     const hideLibrary = () => {
@@ -44,7 +51,10 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
     if (id !== null && window.innerWidth <= 1000) setLibrary(false);
   }, []);
   const update = useCallback((id: number, patch: Partial<SceneItem>) => {
-    setItems((list) => configure(list, id, patch));
+    setItems((list) => {
+      const updated = configure(list, id, patch);
+      return patch.station !== undefined || patch.observe !== undefined ? cleanRoutes(updated) : updated;
+    });
   }, []);
   useEffect(() => {
     if (savedItems.current === items) return;
@@ -77,8 +87,73 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
     };
   }, [update, pick]);
 
-  useEffect(() => viewport.current?.arrange(items, selected), [items, selected, ready]);
-  useEffect(() => viewport.current?.show(items, view, source, clock, route, guides), [items, view, source, clock, route, ready, guides]);
+  function finishConnecting() {
+    setConnecting(false);
+    setFrom(null);
+    setVia(null);
+    setFeedback('');
+  }
+  function toggleConnecting() {
+    if (connecting) {
+      finishConnecting();
+      return;
+    }
+    if (source !== 'line') run.change('line');
+    else run.seek(clock);
+    setFrom(selected);
+    pick(null);
+    setLibrary(false);
+    setShowLinks(window.innerWidth > 1000);
+    setConnecting(true);
+    setGuides(true);
+    setFeedback('');
+  }
+  function editLinks(list: SceneItem[], message: string) {
+    if (list !== items) {
+      run.invalidate();
+      setItems(list);
+      setFrom(null);
+      setVia(null);
+    }
+    setFeedback(message);
+  }
+  function endpoint(id: number | null) {
+    if (id === null || from === null) {
+      setFrom(id);
+      setVia(null);
+      setFeedback('');
+      return;
+    }
+    const target = items.find((i) => i.id === id);
+    if (via === null && id !== from && target?.kind === 'queue' && !target.station && target.observe === undefined) {
+      setVia(id);
+      setFeedback('');
+      return;
+    }
+    const result = connect(items, from, id, via);
+    editLinks(result.items, result.message);
+  }
+  useEffect(() => {
+    if (!connecting) return;
+    function escape(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      if (from !== null) {
+        setFrom(null);
+        setVia(null);
+        setFeedback('');
+      } else finishConnecting();
+    }
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [connecting, from]);
+  useEffect(() => {
+    viewport.current?.setConnector(connecting ? endpoint : null);
+  });
+  useEffect(() => viewport.current?.arrange(items, connecting ? (via ?? from) : selected), [items, selected, ready, connecting, from, via]);
+  useEffect(
+    () => viewport.current?.show(items, view, source, clock, route, guides, connecting, via ?? from),
+    [items, view, source, clock, route, ready, guides, connecting, from, via],
+  );
   const add = useCallback(
     (kind: SceneItem['kind']) => {
       const added = newItem(items, kind);
@@ -89,11 +164,12 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
   );
   const missingBinding = !!report && source !== 'line' && items.length > 0 && !items.some((i) => view.data.has(bindingFor(i, source === 'demo') ?? ''));
   return (
-    <section className="scene-editor" aria-label="Редактор 3D-сцены">
+    <section className="scene-editor" aria-label="Редактор 3D-сцены" data-connecting={connecting}>
       <div className="scene-toolbar">
         <button
           aria-pressed={library}
           onClick={() => {
+            finishConnecting();
             if (!library && window.innerWidth <= 1000) pick(null);
             setLibrary(!library);
           }}
@@ -119,6 +195,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
         <button
           aria-pressed={overview}
           onClick={() => {
+            finishConnecting();
             setSelected(null);
             setOverview(!overview);
             if (window.innerWidth <= 1000) setLibrary(false);
@@ -126,17 +203,39 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
         >
           Очереди и блоки
         </button>
+        <button className="scene-connect" aria-pressed={connecting} disabled={run.busy} onClick={toggleConnecting}>
+          {connecting ? 'Готово' : 'Соединить'}
+        </button>
+        {connecting && (
+          <button aria-pressed={showLinks} className="scene-toggle-links" onClick={() => setShowLinks(!showLinks)}>
+            Связи
+          </button>
+        )}
         <span className="scene-spacer" />
         <span className="scene-count">На сцене · {items.length}</span>
-        <select aria-label="Выбрать объект" value={selected ?? ''} onChange={(e) => pick(e.target.value === '' ? null : Number(e.target.value))}>
-          <option value="">Выбрать объект</option>
-          {items.map((i) => (
-            <option key={i.id} value={i.id}>
-              {itemTitle(i)}
-            </option>
-          ))}
-        </select>
+        {!connecting && (
+          <select aria-label="Выбрать объект" value={selected ?? ''} onChange={(e) => pick(e.target.value === '' ? null : Number(e.target.value))}>
+            <option value="">Выбрать объект</option>
+            {items.map((i) => (
+              <option key={i.id} value={i.id}>
+                {itemTitle(i)}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
+      {connecting && (
+        <div className="scene-connect-tip" role="status">
+          <span>
+            {from === null
+              ? 'Выберите начало связи'
+              : itemTitle(items.find((i) => i.id === from)!) +
+                (via === null ? ' → выберите назначение' : ' → ' + itemTitle(items.find((i) => i.id === via)!) + ' → выберите этап обработки')}
+          </span>
+          {from !== null && <button onClick={() => endpoint(null)}>Отмена</button>}
+          {feedback && <strong>{feedback}</strong>}
+        </div>
+      )}
       <div className="scene-body">
         {library && <SceneLibrary initialGroup={collections[name] ? categories.indexOf(name) : -1} add={add} disabled={!ready || failed} />}
         <div className="scene-stage">
@@ -153,7 +252,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             !items.length && <div className="scene-notice">Выберите элемент в библиотеке, чтобы добавить его на площадку.</div>
           )}
           <div className="scene-camera">
-            <button aria-pressed={guides} onClick={() => setGuides(!guides)} title="Показать или скрыть линии движения">
+            <button aria-pressed={guides} disabled={connecting} onClick={() => setGuides(!guides)} title="Показать или скрыть линии движения">
               Маршрут
             </button>
             <button aria-label="Приблизить" onClick={() => viewport.current?.zoom(1.25)}>
@@ -172,12 +271,28 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
               <span>Отказ</span>
             </div>
           ) : (
-            !item && !overview && <span className="scene-hint">Тяните объект для перемещения, фон — для вращения. Колесо меняет масштаб.</span>
+            !item && !overview && !connecting && <span className="scene-hint">Тяните объект для перемещения, фон — для вращения. Колесо меняет масштаб.</span>
           )}
           {!item && !overview && missingBinding && <span className="scene-binding-hint">Выберите объект и назначьте ему показатель прогона.</span>}
         </div>
+        {connecting && showLinks && (
+          <RoutePanel
+            items={items}
+            route={route}
+            from={from}
+            select={endpoint}
+            chooseFrom={(id) => {
+              setFrom(id);
+              setVia(null);
+              setFeedback('');
+            }}
+            apply={editLinks}
+            close={() => setShowLinks(false)}
+          />
+        )}
         {(item || overview) && (
           <SceneInspector
+            items={items}
             key={source + '-' + (item?.id ?? 'system')}
             run={run}
             route={route}
@@ -197,13 +312,13 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             }}
             change={(patch) => {
               if (!item) return;
-              if (patch.station !== undefined && (patch.station || item.station)) run.invalidate();
+              if (patch.station !== undefined || patch.observe !== undefined) run.invalidate();
               update(item.id, patch);
             }}
             remove={() => {
               if (!item) return;
-              if (item.station) run.invalidate();
-              setItems(removeItem(items, item.id));
+              run.invalidate();
+              setItems(cleanRoutes(removeItem(items, item.id)));
               pick(null);
             }}
           />
@@ -216,12 +331,27 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
         </div>
       )}
       <div className="scene-playback">
-        <select aria-label="Данные сцены" value={source} disabled={run.busy} onChange={(e) => run.change(e.target.value as Source)}>
+        <select
+          aria-label="Данные сцены"
+          value={source}
+          disabled={run.busy}
+          onChange={(e) => {
+            finishConnecting();
+            run.change(e.target.value as Source);
+          }}
+        >
           <option value="line">Моя линия</option>
           <option value="demo">Пример GPSS</option>
           <option value="current">Текущий прогон</option>
         </select>
-        <button className="scene-play" disabled={failed || run.disabled} onClick={() => void run.play()}>
+        <button
+          className="scene-play"
+          disabled={failed || run.disabled}
+          onClick={() => {
+            finishConnecting();
+            void run.play();
+          }}
+        >
           {run.action}
         </button>
         <input

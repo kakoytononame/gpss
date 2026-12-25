@@ -1,8 +1,10 @@
 import { catalog, demoLabels, itemTitle, type SceneItem, type Station } from './catalog';
 import type { Source, StationItem } from './line';
 import type { Timeline } from './timeline';
+import { manualRoute, queueAvailable } from './routes';
 
 interface Props {
+  items?: SceneItem[];
   item: SceneItem;
   route: StationItem[];
   source: Source;
@@ -17,11 +19,12 @@ const fieldRowStyle = {
   alignItems: 'end',
 } as const;
 
-export function BlockSettings({ item, route, source, view, change }: Props) {
+export function BlockSettings({ items = [], item, route, source, view, change }: Props) {
   const station: Station | null | undefined = item.station;
   const updateStation = (next: Station) => change({ station: next });
-  const role = station ? 'station' : item.observe === -1 ? 'output' : item.observe !== undefined ? 'watch' : 'none';
-  const choices = route.filter((s) => s.id !== item.id);
+  const inlet = route.some((step) => step.inlet === item.id);
+  const role = station ? 'station' : item.observe === -1 ? 'output' : item.observe !== undefined ? 'watch' : inlet ? 'entry' : 'none';
+  const choices = route.filter((s) => s.id !== item.id && queueAvailable(items, item.id, s.id));
   const binding = item.binding ?? '';
   const transfer = station?.transfer ?? 0;
   const transferSpread = station?.transferSpread ?? 0;
@@ -51,7 +54,7 @@ export function BlockSettings({ item, route, source, view, change }: Props) {
                 });
               }}
             >
-              <option value="none">Вне линии</option>
+              {inlet ? <option value="entry">Вход потока</option> : <option value="none">Вне линии</option>}
               <option value="station">Обработка</option>
               <option value="watch" disabled={!choices.length}>
                 Очередь перед этапом
@@ -61,16 +64,20 @@ export function BlockSettings({ item, route, source, view, change }: Props) {
           </label>
           {station && (
             <>
-              <label>
-                Позиция в маршруте
-                <select aria-label="Позиция в маршруте" value={station.order} onChange={(e) => updateStation({ ...station, order: Number(e.target.value) })}>
-                  {route.map((step, i) => (
-                    <option value={i + 1} key={step.id}>
-                      {i + 1} · {step.id === item.id ? 'текущая позиция' : itemTitle(step)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {manualRoute(route) ? (
+                <p>Этап {station.order}. Для изменения маршрута нажмите «Соединить».</p>
+              ) : (
+                <label>
+                  Позиция в маршруте
+                  <select aria-label="Позиция в маршруте" value={station.order} onChange={(e) => updateStation({ ...station, order: Number(e.target.value) })}>
+                    {route.map((step, i) => (
+                      <option value={i + 1} key={step.id}>
+                        {i + 1} · {step.id === item.id ? 'текущая позиция' : itemTitle(step)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <div style={fieldRowStyle}>
                 <label>
                   Время обработки

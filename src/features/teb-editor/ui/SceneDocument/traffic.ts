@@ -74,6 +74,10 @@ function travel(a: THREE.Vector3, b: THREE.Vector3, t: number) {
   const height = Math.min(1.05, 0.15 + a.distanceTo(b) * 0.072);
   const p = a.clone().lerp(b, t);
   p.y += 4 * t * (1 - t) * height;
+  // Встречные направления расходятся в стороны и сохраняют общие концы.
+  const bend = 4 * t * (1 - t) * 0.095;
+  p.x -= (b.z - a.z) * bend;
+  p.z += (b.x - a.x) * bend;
   return p;
 }
 
@@ -175,6 +179,7 @@ export function createTraffic(scene: THREE.Scene, host: HTMLDivElement, camera: 
     const { stop, from, to, progress, fraction, slot } = m;
     if (stop.phase === 'move') {
       const a = at(from ?? stop, 0, 1);
+      if (!to && (stop.item.links?.length ?? 0) > 1) return a;
       return travel(a, to ? at(to, m.targetSlot ?? 0, 0) : a.clone().add(new THREE.Vector3(1.65, 0, 0)), fraction);
     }
     const p = at(stop, slot, progress);
