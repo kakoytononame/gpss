@@ -1,4 +1,5 @@
 using GpssStudio.Simulation;
+using GpssStudio.Simulation.Runtime;
 using GpssStudio.WebApi.Application.Common;
 using GpssStudio.WebApi.Application.Simulation;
 using GpssStudio.WebApi.Contracts.Requests;
@@ -61,7 +62,8 @@ public sealed class SimulationController : ControllerBase
             string.IsNullOrWhiteSpace(request.ModelName) ? "Модель" : request.ModelName.Trim(),
             request.BreakpointLines,
             request.Monitors,
-            request.MonitorInterval ?? 1));
+            request.MonitorInterval ?? 1,
+            request.CaptureScene));
     }
 
     /// <summary>Current state and report of a session.</summary>
@@ -72,6 +74,17 @@ public sealed class SimulationController : ControllerBase
         lock (session.SyncRoot)
         {
             return Ok(session.Snapshot());
+        }
+    }
+
+    /// <summary>Captured block and queue events for 3D scene playback.</summary>
+    [HttpGet("sessions/{sessionId}/scene")]
+    public ActionResult<SceneLogSnapshot> GetScene([FromRoute] string sessionId)
+    {
+        var session = RequireSession(sessionId);
+        lock (session.SyncRoot)
+        {
+            return Ok(session.SceneSnapshot());
         }
     }
 

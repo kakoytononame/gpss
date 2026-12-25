@@ -74,6 +74,20 @@ export interface ChartSeries {
   Points: Array<[number, number]>;
 }
 
+export interface SceneEvent {
+  Time: number;
+  Transaction: number;
+  Block: number;
+  Kind: 'queue' | 'block';
+  Name: string;
+  Delta: number;
+}
+
+export interface SceneTrace {
+  Events: SceneEvent[];
+  Truncated: boolean;
+}
+
 export interface TableHistogram {
   Name: string;
   Mean: number;

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SimulationReport } from '../../../../shared/types/simulation';
-import { useTebEditorStore } from '../../store/useTebEditorStore';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SceneLibrary } from './SceneLibrary';
-import { catalog, collections, demoLabels, layouts, newItem, readItems, sectors, categories, sectorForCategory, type Kind, type SceneItem } from './catalog';
+import { collections, itemTitle, layouts, newItem, sectors, categories, sectorForCategory, type SceneItem } from './catalog';
 import { createViewport } from './viewport';
-import { bindingFor, runExample, sceneReport, seriesKey } from './playback';
+import { bindingFor } from './playback';
+import { configure, flowProblem, loadFlow, loadLine, removeItem, steps, storableItems, type Source } from './line';
+import { useSceneRun } from './useSceneRun';
+import { SceneInspector } from './SceneInspector';
 
 interface Props {
   name: string;
@@ -13,39 +14,35 @@ interface Props {
 }
 
 export function SceneEditor({ name, storageKey, onChange }: Props) {
-  const apiUrl = useTebEditorStore((s) => s.apiBaseUrl);
-  const current = useTebEditorStore(sceneReport);
-  const [items, setItems] = useState(() => readItems(storageKey, name));
+  const [items, setItems] = useState(() => loadLine(storageKey, name));
   const savedItems = useRef(items);
   const [selected, setSelected] = useState<number | null>(null);
   const [library, setLibrary] = useState(() => window.innerWidth > 760);
   const [ready, setReady] = useState(false);
-  const [demo, setDemo] = useState(!current?.Charts?.TimeSeries?.length);
-  const [example, setExample] = useState<SimulationReport | null>(null);
-  const [error, setError] = useState('');
   const [failed, setFailed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
-  const [speed, setSpeed] = useState(4);
   const [localOnly, setLocalOnly] = useState(false);
+  const [overview, setOverview] = useState(false);
+  const [flow, setFlow] = useState(() => loadFlow(storageKey));
   const host = useRef<HTMLDivElement>(null);
   const viewport = useRef<ReturnType<typeof createViewport> | null>(null);
-  const report = demo ? example : current;
-  const series = report?.Charts?.TimeSeries;
-  const start = report?.StartTime ?? 0;
-  const end = report?.EndTime ?? 0;
-  const clock = Math.max(start, Math.min(end, time));
+  const route = useMemo(() => steps(items), [items]);
+  const run = useSceneRun(route, flow);
+  const { source, report, view, clock, start, end, speed, status } = run;
   const item = items.find((i) => i.id === selected);
-
+  const pick = useCallback((id: number | null) => {
+    setOverview(false);
+    setSelected(id);
+    if (id !== null && window.innerWidth <= 1000) setLibrary(false);
+  }, []);
   const update = useCallback((id: number, patch: Partial<SceneItem>) => {
-    setItems((list) => list.map((i) => (i.id === id ? { ...i, ...patch } : i)));
+    setItems((list) => configure(list, id, patch));
   }, []);
   useEffect(() => {
     if (savedItems.current === items) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(items));
-      savedItems.current = items;
+      const valid = storableItems(items, savedItems.current);
+      localStorage.setItem(storageKey, JSON.stringify(valid));
+      savedItems.current = valid;
     } catch {
       const frame = requestAnimationFrame(() => setLocalOnly(true));
       return () => cancelAnimationFrame(frame);
@@ -57,7 +54,7 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
     if (!node) return;
     const frame = requestAnimationFrame(() => {
       try {
-        const view = createViewport(node, setSelected, (id, x, z) => update(id, { x, z }));
+        const view = createViewport(node, pick, (id, x, z) => update(id, { x, z }));
         viewport.current = view;
         setReady(true);
       } catch {
@@ -69,63 +66,29 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
       viewport.current?.dispose();
       viewport.current = null;
     };
-  }, [update]);
+  }, [update, pick]);
+
   useEffect(() => viewport.current?.arrange(items, selected), [items, selected, ready]);
-  useEffect(() => viewport.current?.show(items, series ?? [], demo, clock), [items, series, demo, clock, ready]);
-
-  useEffect(() => {
-    if (!playing) return;
-    let last = performance.now();
-    const timer = setInterval(() => {
-      const now = performance.now();
-      const elapsed = (now - last) / 1000;
-      last = now;
-      setTime((t) => Math.min(end, Math.max(start, t) + elapsed * speed));
-    }, 40);
-    return () => clearInterval(timer);
-  }, [playing, start, end, speed]);
-  useEffect(() => {
-    if (playing && clock >= end) {
-      const frame = requestAnimationFrame(() => setPlaying(false));
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [clock, end, playing]);
-
-  async function play() {
-    if (demo && !example) {
-      setError('');
-      setBusy(true);
-      try {
-        const result = await runExample(apiUrl);
-        setExample(result);
-        setTime(result.StartTime);
-        setPlaying(true);
-      } catch {
-        setError('Не удалось получить пример. Проверьте подключение к серверу GPSS и повторите запуск.');
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
-    if (clock >= end) setTime(start);
-    setPlaying(!playing);
-  }
+  useEffect(() => viewport.current?.show(items, view, source, clock, route), [items, view, source, clock, route, ready]);
   const add = useCallback(
-    (kind: Kind) => {
+    (kind: SceneItem['kind']) => {
       const added = newItem(items, kind);
       setItems([...items, added]);
-      setSelected(added.id);
-      if (window.innerWidth <= 760) setLibrary(false);
+      pick(added.id);
     },
-    [items],
+    [items, pick],
   );
-  const empty = !demo && !series?.length;
-  const missingBinding = !!series?.length && items.length > 0 && !items.some((i) => series.some((s) => seriesKey(s) === bindingFor(i, demo)));
-
+  const missingBinding = !!report && source !== 'line' && items.length > 0 && !items.some((i) => view.data.has(bindingFor(i, source === 'demo') ?? ''));
   return (
     <section className="scene-editor" aria-label="Редактор 3D-сцены">
       <div className="scene-toolbar">
-        <button aria-pressed={library} onClick={() => setLibrary(!library)}>
+        <button
+          aria-pressed={library}
+          onClick={() => {
+            if (!library && window.innerWidth <= 1000) pick(null);
+            setLibrary(!library);
+          }}
+        >
           Библиотека
         </button>
         <select aria-label="Шаблон сцены" value={name} onChange={(e) => onChange(e.target.value)}>
@@ -144,13 +107,23 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             </optgroup>
           ))}
         </select>
+        <button
+          aria-pressed={overview}
+          onClick={() => {
+            setSelected(null);
+            setOverview(!overview);
+            if (window.innerWidth <= 1000) setLibrary(false);
+          }}
+        >
+          Очереди и блоки
+        </button>
         <span className="scene-spacer" />
         <span className="scene-count">На сцене · {items.length}</span>
-        <select aria-label="Выбрать объект" value={selected ?? ''} onChange={(e) => setSelected(e.target.value === '' ? null : Number(e.target.value))}>
+        <select aria-label="Выбрать объект" value={selected ?? ''} onChange={(e) => pick(e.target.value === '' ? null : Number(e.target.value))}>
           <option value="">Выбрать объект</option>
           {items.map((i) => (
             <option key={i.id} value={i.id}>
-              {catalog[i.kind][0]} №{i.id + 1}
+              {itemTitle(i)}
             </option>
           ))}
         </select>
@@ -179,96 +152,69 @@ export function SceneEditor({ name, storageKey, onChange }: Props) {
             </button>
             <button onClick={() => viewport.current?.home()}>Общий вид</button>
           </div>
-          {!item && <span className="scene-hint">Тяните объект для перемещения, фон — для вращения. Колесо меняет масштаб.</span>}
-          {missingBinding && <span className="scene-binding-hint">Выберите объект и назначьте ему показатель прогона.</span>}
-          {item && (
-            <div className="scene-properties">
-              <strong>{catalog[item.kind][0]}</strong>
-              <select
-                aria-label="Показатель объекта"
-                value={demo ? (item.stage ?? '') : (item.binding ?? '')}
-                onChange={(e) =>
-                  update(item.id, demo ? { stage: (e.target.value || undefined) as SceneItem['stage'] } : { binding: e.target.value || undefined })
-                }
-              >
-                <option value="">Без показателя</option>
-                {demo
-                  ? Object.entries(demoLabels).map(([key, title]) => (
-                      <option key={key} value={key}>
-                        {title}
-                      </option>
-                    ))
-                  : series?.map((s) => (
-                      <option key={seriesKey(s)} value={seriesKey(s)}>
-                        {s.Name} · {{ queue: 'очередь', storage: 'накопитель', monitor: 'монитор' }[s.Kind]}
-                      </option>
-                    ))}
-              </select>
-              <button onClick={() => update(item.id, { turns: (item.turns + 1) % 4 })}>Повернуть 90°</button>
-              <button
-                onClick={() => {
-                  setItems(items.filter((i) => i.id !== item.id));
-                  setSelected(null);
-                }}
-              >
-                Удалить
-              </button>
-              <button aria-label="Снять выделение" onClick={() => setSelected(null)}>
-                ×
-              </button>
-            </div>
-          )}
+          {!item && !overview && <span className="scene-hint">Тяните объект для перемещения, фон — для вращения. Колесо меняет масштаб.</span>}
+          {!item && !overview && missingBinding && <span className="scene-binding-hint">Выберите объект и назначьте ему показатель прогона.</span>}
         </div>
+        {(item || overview) && (
+          <SceneInspector
+            key={source + '-' + (item?.id ?? 'system')}
+            run={run}
+            route={route}
+            item={item}
+            close={() => pick(null)}
+            pick={pick}
+            flow={flow}
+            onFlow={(next) => {
+              run.invalidate();
+              setFlow(next);
+              if (!flowProblem(next))
+                try {
+                  localStorage.setItem(storageKey + '/flow', JSON.stringify(next));
+                } catch {
+                  setLocalOnly(true);
+                }
+            }}
+            change={(patch) => {
+              if (!item) return;
+              if (patch.station !== undefined && (patch.station || item.station)) run.invalidate();
+              update(item.id, patch);
+            }}
+            remove={() => {
+              if (!item) return;
+              if (item.station) run.invalidate();
+              setItems(removeItem(items, item.id));
+              pick(null);
+            }}
+          />
+        )}
       </div>
-      {(empty || error || localOnly) && (
+      {(status || localOnly) && (
         <div className="scene-message" role="status">
           {localOnly && 'Изменения не сохраняются в браузере. '}
-          {error || (empty && 'Нет временных рядов. Запустите модель с очередью, накопителем или монитором.')}
+          {status}
         </div>
       )}
       <div className="scene-playback">
-        <select
-          aria-label="Данные сцены"
-          value={demo ? 'demo' : 'current'}
-          disabled={busy}
-          onChange={(e) => {
-            setDemo(e.target.value === 'demo');
-            setTime(0);
-            setPlaying(false);
-            setError('');
-          }}
-        >
+        <select aria-label="Данные сцены" value={source} disabled={run.busy} onChange={(e) => run.change(e.target.value as Source)}>
+          <option value="line">Моя линия</option>
           <option value="demo">Пример GPSS</option>
           <option value="current">Текущий прогон</option>
         </select>
-        <button className="scene-play" disabled={failed || busy || empty || (!!report && end <= start)} onClick={() => void play()}>
-          {busy
-            ? 'Расчёт…'
-            : playing
-              ? 'Пауза'
-              : demo && !example
-                ? 'Запустить пример'
-                : clock === start
-                  ? 'Воспроизвести'
-                  : clock === end
-                    ? 'Сначала'
-                    : 'Продолжить'}
+        <button className="scene-play" disabled={failed || run.disabled} onClick={() => void run.play()}>
+          {run.action}
         </button>
         <input
           type="range"
           aria-label="Модельное время"
-          disabled={!series?.length}
+          disabled={!report || end <= start}
           min={start}
           max={end}
           step="any"
           value={clock}
-          onChange={(e) => {
-            setPlaying(false);
-            setTime(Number(e.target.value));
-          }}
+          onChange={(e) => run.seek(Number(e.target.value))}
         />
         <output>{report ? clock.toFixed(1) + ' / ' + Number(end.toFixed(1)) : '— / —'}</output>
-        <select aria-label="Скорость воспроизведения" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+        <select aria-label="Скорость воспроизведения" value={speed} onChange={(e) => run.setSpeed(Number(e.target.value))}>
           {[1, 2, 4, 8, 16, 64, 256].map((n) => (
             <option key={n} value={n}>
               {n}×

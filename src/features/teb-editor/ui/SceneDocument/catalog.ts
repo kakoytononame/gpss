@@ -269,6 +269,12 @@ export const kinds = Object.keys(catalog) as Kind[];
 export const demoLabels = { WAITING: 'В очереди', WORKING: 'В работе', TRANSIT: 'В пути', FINISHED: 'Готово' };
 type Stage = keyof typeof demoLabels;
 type Placement = [kind: Kind, x: number, z: number, stage?: Stage, turns?: number];
+export interface Station {
+  order: number;
+  duration: number;
+  channels: number;
+  limit: number;
+}
 export interface SceneItem {
   id: number;
   kind: Kind;
@@ -277,6 +283,13 @@ export interface SceneItem {
   turns: number;
   stage?: Stage;
   binding?: string;
+  title?: string;
+  station?: Station | null;
+  observe?: number;
+}
+
+export function itemTitle(item: SceneItem) {
+  return item.title?.trim() || catalog[item.kind][0] + ' №' + (item.id + 1);
 }
 
 const road: Placement[] = [-6, -2, 2, 6].map((x) => ['road', x, 4]);
@@ -686,11 +699,25 @@ export function readItems(key: string, name: string): SceneItem[] {
           Number.isFinite(i.x) &&
           Number.isFinite(i.z) &&
           Number.isInteger(i.turns) &&
+          (i.title === undefined || typeof i.title === 'string') &&
+          (i.observe === undefined || Number.isSafeInteger(i.observe)) &&
           (i.stage === undefined || Object.hasOwn(demoLabels, i.stage)) &&
           (i.binding === undefined || typeof i.binding === 'string'),
       )
     )
-      return data;
+      return data.map((item: SceneItem) => {
+        const s = item.station;
+        if (!s) return item;
+        return {
+          ...item,
+          station: {
+            order: Number.isSafeInteger(s.order) && s.order > 0 ? s.order : 1,
+            channels: Number.isSafeInteger(s.channels) && s.channels > 0 && s.channels <= 1000 ? s.channels : 1,
+            duration: Number.isFinite(s.duration) && s.duration >= 0.01 && s.duration <= 100000 ? s.duration : 5,
+            limit: Number.isSafeInteger(s.limit) && s.limit >= 0 && s.limit <= 10000 ? s.limit : 0,
+          },
+        };
+      });
   } catch {
     /* Хранилище браузера может быть недоступно. */
   }

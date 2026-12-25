@@ -67,12 +67,12 @@ public sealed class SimulationSession
     private double _elapsedSeconds;
     private int _lastStartCount = 1;
 
-    private SimulationSession(string id, string modelName, GpssModel model)
+    private SimulationSession(string id, string modelName, GpssModel model, bool captureScene = false)
     {
         Id = id;
         ModelName = modelName;
         Model = model;
-        Engine = new SimulationEngine(model) { Journal = _journal.Add };
+        Engine = new SimulationEngine(model, captureScene) { Journal = _journal.Add };
     }
 
     public string Id { get; }
@@ -92,6 +92,7 @@ public sealed class SimulationSession
     /// <param name="beforeFirstStart">Runs once before the first START / STEP (after the model's INITIAL statements), e.g. to set experiment factors.</param>
     /// <param name="monitors">Indicators sampled every <paramref name="monitorInterval"/> units of model time (report series of kind "monitor").</param>
     /// <param name="monitorInterval">Sampling interval in units of model time.</param>
+    /// <param name="captureScene">When true, captures block and queue events for 3D scene playback from the start of the session.</param>
     public static (SimulationSession? Session, SimulationResult Result) Create(
         string text,
         string modelName,
@@ -99,7 +100,8 @@ public sealed class SimulationSession
         IReadOnlyCollection<int>? breakpointLines = null,
         Action<SimulationEngine>? beforeFirstStart = null,
         IReadOnlyList<SimulationMonitor>? monitors = null,
-        double monitorInterval = 1)
+        double monitorInterval = 1,
+        bool captureScene = false)
     {
         var timer = Stopwatch.StartNew();
         var journal = new List<string> { "Трансляция модели начата." };
@@ -117,7 +119,7 @@ public sealed class SimulationSession
         }
 
         journal.Add($"Трансляция завершена. Блоков: {model.Blocks.Count}.");
-        var session = new SimulationSession(id ?? Guid.NewGuid().ToString("N"), modelName, model) { _beforeFirstStart = beforeFirstStart };
+        var session = new SimulationSession(id ?? Guid.NewGuid().ToString("N"), modelName, model, captureScene) { _beforeFirstStart = beforeFirstStart };
         session._journal.AddRange(journal);
         foreach (var block in model.Blocks.Where(block => breakpointLines?.Contains(block.Line) == true))
         {
@@ -177,6 +179,12 @@ public sealed class SimulationSession
     }
 
     public SimulationResult Snapshot() => Result(runtimeError: null, includeJournal: false);
+
+    public SceneLogSnapshot SceneSnapshot()
+    {
+        LastAccess = DateTimeOffset.UtcNow;
+        return Engine.SceneSnapshot();
+    }
 
     /// <summary>Values of SNA expressions in the current state (dynamic form indicators); null where evaluation fails.</summary>
     public IReadOnlyList<double?> Evaluate(IReadOnlyList<string> expressions)

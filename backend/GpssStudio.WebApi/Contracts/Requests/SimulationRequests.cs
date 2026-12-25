@@ -13,6 +13,9 @@ public sealed class SimulationModelRequest
 
     /// <summary>Sampling interval of <see cref="Monitors"/> in model time units.</summary>
     public double? MonitorInterval { get; init; }
+
+    /// <summary>Captures block and queue events for 3D scene playback when true.</summary>
+    public bool CaptureScene { get; init; }
 }
 
 public sealed class SimulationEvaluateRequest

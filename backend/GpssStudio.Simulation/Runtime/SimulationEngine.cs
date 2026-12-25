@@ -61,6 +61,8 @@ public sealed class SimulationEngine : IEvaluationContext
     /// <summary>Time series for result charts, keyed "Q:name", "S:name", "F:name".</summary>
     public SeriesRecorder Series { get; } = new();
 
+    private readonly SceneRecorder? _scene;
+
     private long _chainSequence;
     private readonly Dictionary<string, double> _userVariables = new(StringComparer.OrdinalIgnoreCase);
     private const int MaxMonitorSamples = 4000;
@@ -75,9 +77,14 @@ public sealed class SimulationEngine : IEvaluationContext
     private readonly Stopwatch _runStopwatch = new();
     private bool _statusChanged;
 
-    public SimulationEngine(GpssModel model)
+    public SimulationEngine(GpssModel model, bool captureScene = false)
     {
         _model = model;
+        if (captureScene)
+        {
+            _scene = new SceneRecorder();
+        }
+
         foreach (var name in model.EntityNames)
         {
             RegisterEntityNumber(name);
@@ -85,6 +92,10 @@ public sealed class SimulationEngine : IEvaluationContext
 
         CreateDefinedEntities();
     }
+
+    public bool CaptureScene => _scene is not null;
+
+    public SceneLogSnapshot SceneSnapshot() => _scene?.Snapshot() ?? SceneLogSnapshot.Empty;
 
     public GpssModel Model => _model;
     public IReadOnlyList<Block> Blocks => _model.Blocks;
@@ -262,6 +273,7 @@ public sealed class SimulationEngine : IEvaluationContext
         _streams.Clear();
         _resumeAfterBreak = null;
         Series.Clear();
+        _scene?.Clear();
         _nextMonitorTime = 0;
         _monitorSamples = 0;
         CreateDefinedEntities();
@@ -527,6 +539,7 @@ public sealed class SimulationEngine : IEvaluationContext
                 case BlockOutcome.Terminated:
                     block.CurrentCount--;
                     transaction.CurrentBlock = 0;
+                    _scene?.RecordBlock(AbsoluteClock, transaction.Number, block.Number, block.Operation, -1);
                     return true;
                 case BlockOutcome.Yield:
                     yielded = true;
@@ -660,14 +673,20 @@ public sealed class SimulationEngine : IEvaluationContext
     {
         if (transaction.CurrentBlock > 0)
         {
-            _model.Blocks[transaction.CurrentBlock - 1].CurrentCount--;
+            var previous = _model.Blocks[transaction.CurrentBlock - 1];
+            previous.CurrentCount--;
+            _scene?.RecordBlock(AbsoluteClock, transaction.Number, previous.Number, previous.Operation, -1);
         }
 
         CheckComputationLimits();
         block.EntryCount++;
         block.CurrentCount++;
         transaction.CurrentBlock = block.Number;
+        _scene?.RecordBlock(AbsoluteClock, transaction.Number, block.Number, block.Operation, 1);
     }
+
+    internal void RecordBlockEntry(Transaction transaction, Block block) =>
+        _scene?.RecordBlock(AbsoluteClock, transaction.Number, block.Number, block.Operation, 1);
 
     private void WakeRetryChain()
     {
@@ -1015,6 +1034,7 @@ public sealed class SimulationEngine : IEvaluationContext
         queue.Entries += units;
         queue.MaxContent = Math.Max(queue.MaxContent, queue.Content);
         Series.Record($"Q:{queue.Name}", AbsoluteClock, queue.Content);
+        _scene?.RecordQueue(AbsoluteClock, transaction.Number, transaction.CurrentBlock, queue.Name, units);
         transaction.QueueEntryTimes[queue.Number] = AbsoluteClock;
         transaction.QueueUnits[queue.Number] = transaction.QueueUnits.GetValueOrDefault(queue.Number) + units;
     }
@@ -1030,6 +1050,7 @@ public sealed class SimulationEngine : IEvaluationContext
         queue.Content -= units;
         _statusChanged = true;
         Series.Record($"Q:{queue.Name}", AbsoluteClock, queue.Content);
+        _scene?.RecordQueue(AbsoluteClock, transaction.Number, transaction.CurrentBlock, queue.Name, -units);
 
         if (transaction.QueueEntryTimes.TryGetValue(queue.Number, out var entryTime))
         {

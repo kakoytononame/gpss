@@ -130,6 +130,7 @@ public sealed class SplitBlock : Block
 
             copy.CurrentBlock = Number;
             CurrentCount++;
+            engine.RecordBlockEntry(copy, this);
             copy.NextBlock = destination;
             engine.AddToCurrentChain(copy);
         }

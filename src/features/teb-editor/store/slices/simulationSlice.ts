@@ -134,7 +134,7 @@ export const createSimulationSlice: StateCreator<TebEditorStore, [], [], Simulat
     const bindings = selectMetricBindings(state);
     const modelName = project?.Models[projectModelIndex]?.Name ?? MODEL_NAME;
     const snapshot = newRunSnapshot(state, modelName);
-    const result = await api().createSession(modelText, modelName, breakpointLines, simulationMonitoring);
+    const result = await api().createSession(modelText, modelName, breakpointLines, simulationMonitoring, true);
     if (!isCurrent()) return null;
 
     set({ lastSimulationRun: applyRunSnapshot(snapshot, result) });

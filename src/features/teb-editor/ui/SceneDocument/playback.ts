@@ -1,5 +1,5 @@
 import { createSimulationApi } from '../../../../shared/api/simulationApi';
-import type { ChartSeries } from '../../../../shared/types/simulation';
+import type { ChartSeries, SceneTrace, SimulationReport } from '../../../../shared/types/simulation';
 import type { SceneItem } from './catalog';
 import { belongsToCurrentModel } from '../../store/runSnapshot';
 import type { TebEditorStore } from '../../store/types';
@@ -35,18 +35,28 @@ GENERATE 120
 TERMINATE 1
 START 1`;
 
-export async function runExample(url: string) {
-  const api = createSimulationApi(url);
-  const result = await api.createSession(demoText, '3D · Линия обслуживания');
-  if (result.SessionId)
-    void api.closeSession(result.SessionId).catch(() => {
-      /* Сервер удалит сеанс по тайм-ауту. */
-    });
-  if (!result.Success || !result.Report?.Charts.TimeSeries.length) throw new Error(result.RuntimeError || result.Errors[0]?.Message || 'Нет данных прогона.');
-  return result.Report;
+export type SceneSeries = Omit<ChartSeries, 'Kind'> & { Kind: ChartSeries['Kind'] | 'block' };
+export interface SceneRun {
+  report: SimulationReport;
+  trace: SceneTrace | null;
 }
 
-export function seriesKey(series: ChartSeries) {
+export async function runScene(url: string, text: string): Promise<SceneRun> {
+  const api = createSimulationApi(url);
+  const result = await api.createSession(text, '3D · Линия обслуживания', [], null, true);
+  try {
+    if (!result.Success || !result.Report?.Charts.TimeSeries.length) throw new Error(result.RuntimeError || result.Errors[0]?.Message || 'Нет данных прогона.');
+    const trace = result.SessionId ? await api.sceneTrace(result.SessionId).catch(() => null) : null;
+    return { report: result.Report, trace };
+  } finally {
+    if (result.SessionId)
+      void api.closeSession(result.SessionId).catch(() => {
+        /* Сервер удалит сеанс по тайм-ауту. */
+      });
+  }
+}
+
+export function seriesKey(series: SceneSeries) {
   return series.Kind + ':' + series.Name;
 }
 
@@ -54,7 +64,7 @@ export function bindingFor(item: SceneItem, demo: boolean) {
   return demo ? item.stage && 'queue:' + item.stage : item.binding;
 }
 
-export function sample(series: ChartSeries, time: number) {
+export function sample(series: SceneSeries, time: number) {
   const points = series.Points;
   let left = 0,
     right = points.length;

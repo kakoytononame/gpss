@@ -1,4 +1,4 @@
-import type { ExampleModel, SimulationResult } from '../types/simulation';
+import type { ExampleModel, SimulationResult, SceneTrace } from '../types/simulation';
 import { createHttpClient } from './httpClient';
 
 const SIMULATION_ROOT = '/api/alina-gpss/studio/simulation';
@@ -12,7 +12,14 @@ export interface SimulationMonitoring {
 export interface SimulationApi {
   closeSession: (sessionId: string) => Promise<void>;
   translate: (text: string) => Promise<SimulationResult>;
-  createSession: (text: string, modelName: string, breakpointLines?: number[], monitoring?: SimulationMonitoring | null) => Promise<SimulationResult>;
+  createSession: (
+    text: string,
+    modelName: string,
+    breakpointLines?: number[],
+    monitoring?: SimulationMonitoring | null,
+    captureScene?: boolean,
+  ) => Promise<SimulationResult>;
+  sceneTrace: (sessionId: string) => Promise<SceneTrace>;
   execute: (sessionId: string, command: string) => Promise<SimulationResult>;
   /** Values of SNA expressions in the current state of a session (null where not computable). */
   evaluate: (sessionId: string, expressions: string[]) => Promise<Array<number | null>>;
@@ -29,11 +36,13 @@ export function createSimulationApi(apiBaseUrl: string, fetchImpl?: typeof fetch
       await request(`${SIMULATION_ROOT}/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
     translate: async (text) => (await post('/translate', { text })) as SimulationResult,
-    createSession: async (text, modelName, breakpointLines = [], monitoring = null) =>
+    sceneTrace: async (id) => (await request(`${SIMULATION_ROOT}/sessions/${encodeURIComponent(id)}/scene`)) as SceneTrace,
+    createSession: async (text, modelName, breakpointLines = [], monitoring = null, captureScene = false) =>
       (await post('/sessions', {
         text,
         modelName,
         BreakpointLines: breakpointLines,
+        ...(captureScene ? { CaptureScene: true } : {}),
         ...(monitoring && monitoring.monitors.length > 0 ? { Monitors: monitoring.monitors, MonitorInterval: monitoring.interval } : {}),
       })) as SimulationResult,
     execute: async (sessionId, command) => (await post(`/sessions/${encodeURIComponent(sessionId)}/commands`, { command })) as SimulationResult,

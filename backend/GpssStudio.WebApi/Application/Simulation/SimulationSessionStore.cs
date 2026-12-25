@@ -18,10 +18,17 @@ public sealed class SimulationSessionStore
         string modelName,
         IReadOnlyCollection<int>? breakpointLines = null,
         IReadOnlyList<SimulationMonitor>? monitors = null,
-        double monitorInterval = 1)
+        double monitorInterval = 1,
+        bool captureScene = false)
     {
         EvictExpired();
-        var (session, result) = SimulationSession.Create(text, modelName, breakpointLines: breakpointLines, monitors: monitors, monitorInterval: monitorInterval);
+        var (session, result) = SimulationSession.Create(
+            text,
+            modelName,
+            breakpointLines: breakpointLines,
+            monitors: monitors,
+            monitorInterval: monitorInterval,
+            captureScene: captureScene);
 
         if (session is not null)
         {

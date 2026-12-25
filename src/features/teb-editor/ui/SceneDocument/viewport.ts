@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { catalog, demoLabels, supportHeight, type Kind, type SceneItem } from './catalog';
 import { modelFor } from './models';
-import { bindingFor, sample, seriesKey } from './playback';
-import type { ChartSeries } from '../../../../shared/types/simulation';
+import { bindingFor } from './playback';
+import { lineBinding, type Source, type StationItem } from './line';
+import { reading, formatValue, type Timeline } from './timeline';
 
 const previews = new Map<Kind, string>();
 
@@ -258,15 +259,25 @@ export function createViewport(host: HTMLDivElement, select: (id: number | null)
     draw();
   }
 
-  function show(items: SceneItem[], series: ChartSeries[], demo: boolean, time: number) {
-    const byName = new Map(series.map((s) => [seriesKey(s), s]));
+  function show(items: SceneItem[], view: Timeline, source: Source, time: number, route: StationItem[]) {
     for (const item of items) {
       const d = displays.get(item.id);
       if (!d) continue;
-      const data = byName.get(bindingFor(item, demo) ?? '');
-      const current = data && sample(data, time);
-      const name = demo && item.stage ? demoLabels[item.stage] : data?.Name;
-      const label = current ? name + ' · ' + Number(current.value.toFixed(3)) : '';
+      const key = (source === 'line' ? lineBinding(item, route) : bindingFor(item, source === 'demo')) ?? '';
+      const current = reading(view, key, time);
+      const name =
+        source === 'line'
+          ? item.station
+            ? 'Этап ' + item.station.order
+            : item.observe === -1
+              ? 'Выпуск'
+              : 'Очередь'
+          : source === 'demo' && item.stage
+            ? demoLabels[item.stage]
+            : (view.blocks.get(key) ?? view.data.get(key)?.Name);
+      const title = item.title?.trim() || name;
+      const waiting = source === 'line' && item.station ? reading(view, 'queue:WAIT' + item.station.order, time) : null;
+      const label = current ? title + ' · ' + formatValue(current.value) + (waiting ? ' / ждут ' + waiting.value : '') : item.title?.trim() || '';
       if (d.label.textContent !== label) {
         d.label.textContent = label;
         d.label.title = catalog[item.kind][0];
